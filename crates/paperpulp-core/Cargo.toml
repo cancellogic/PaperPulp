@@ -1,0 +1,26 @@
+[package]
+name = "paperpulp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Headless core primitives, paper-folding layout, OKLCH color, and lyon vector text for paperpulp"
+
+[features]
+default = ["font-ui", "font-mono", "bitmap-emoji"]
+font-ui = []
+font-mono = []
+testkit-png = ["dep:png"]
+# Colour bitmap glyphs (CBDT / sbix, e.g. Noto Color Emoji) drawn as mosaics; needs the PNG decoder.
+bitmap-emoji = ["dep:png"]
+
+[dependencies]
+lyon.workspace = true
+ttf-parser.workspace = true
+bytemuck.workspace = true
+# `Instant` that works in browsers too (plain std::time on desktop).
+web-time.workspace = true
+png = { workspace = true, optional = true }
+
+[dev-dependencies]
+png.workspace = true

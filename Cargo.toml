@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/paperpulp-core",
+    "crates/paperpulp-wgpu",
+    "crates/paperpulp-desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/cancellogic/paperpulp"
+
+[workspace.dependencies]
+lyon = "1.0"
+ttf-parser = "0.25"
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = "30"
+winit = "0.30"
+pollster = "0.3"
+png = "0.17"
+web-time = "1"

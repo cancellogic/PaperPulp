@@ -1,0 +1,57 @@
+[package]
+name = "paperpulp-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Batteries-included winit + wgpu desktop host for paperpulp"
+
+[dependencies]
+paperpulp-core = { path = "../paperpulp-core" }
+paperpulp-wgpu = { path = "../paperpulp-wgpu" }
+wgpu.workspace = true
+winit.workspace = true
+pollster.workspace = true
+# The system clipboard, for "Copy run" and friends. Text only (no image support, which would pull in `image`).
+arboard = { version = "3.7", optional = true, default-features = false, features = ["wayland-data-control"] }
+
+[dev-dependencies]
+# Examples render themselves to PNG in their tests (to look at a layout without a display).
+paperpulp-core = { path = "../paperpulp-core", features = ["testkit-png"] }
+
+[features]
+default = ["clipboard"]
+# Without it, copies go to temp files (paperpulp-core's fallback).
+clipboard = ["dep:arboard"]
+
+[[example]]
+name = "bookshelf"
+path = "../../examples/bookshelf.rs"
+
+[[example]]
+name = "hello_triangles"
+path = "../../examples/hello_triangles.rs"
+
+[[example]]
+name = "paper_bench"
+path = "../../examples/paper_bench.rs"
+
+[[example]]
+name = "plant_log"
+path = "../../examples/plant_log.rs"
+
+[[example]]
+name = "scrunch_bench"
+path = "../../examples/scrunch_bench.rs"
+
+[[example]]
+name = "instrument_bench"
+path = "../../examples/instrument_bench.rs"
+
+[[example]]
+name = "read_aloud"
+path = "../../examples/read_aloud.rs"
+
+[[example]]
+name = "cargo_cult"
+path = "../../examples/cargo_cult.rs"

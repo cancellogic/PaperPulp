@@ -1,0 +1,593 @@
+//! Batteries-included cross-platform `winit` + `wgpu` desktop host for `paperpulp`.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use paperpulp_core::{Desk, Event, Key, Vec2};
+use paperpulp_wgpu::OverlayRenderer;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::window::{Window, WindowId};
+
+/// Default multisampling. MSAA is PaperPulp's only anti-aliasing: 1 = no smoothing (jagged edges, cheapest on
+/// weak GPUs like a Raspberry Pi's), 4 = smooth. Override with `DesktopApp::with_msaa` or `PAPERPULP_MSAA=1`.
+const DEFAULT_MSAA: u32 = 4;
+/// Longest time step handed to the desk. Physics (`Spring`, `Impulse`) clamp their own steps, so
+/// this only needs to cover paced idle frames (6 fps breathing ≈ 0.17 s) while keeping a resumed
+/// laptop from feeding the app minutes of time at once.
+/// How often an `on_frame` hook runs while the desk is still (seconds).
+const DEFAULT_HOOK_INTERVAL: f32 = 0.1;
+const MAX_FRAME_DT: f32 = 0.25;
+
+struct GpuState {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    /// Multisample target; `None` when running at 1 sample (draw straight to the window).
+    msaa_view: Option<wgpu::TextureView>,
+    samples: u32,
+    renderer: OverlayRenderer,
+}
+
+impl GpuState {
+    fn make_msaa(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        w: u32,
+        h: u32,
+        samples: u32,
+    ) -> Option<wgpu::TextureView> {
+        if samples <= 1 {
+            return None;
+        }
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("paperpulp_msaa"),
+                size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        Some(view)
+    }
+
+    fn new(window: Arc<Window>, wanted_samples: u32) -> Self {
+        let size = window.inner_size();
+        let instance = wgpu::Instance::default();
+        let surface = instance.create_surface(Arc::clone(&window)).expect("create surface");
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        }))
+        .expect("no compatible GPU adapter");
+
+        // Ask only for what PaperPulp uses: wgpu's downlevel limits (small GPUs such as the Raspberry Pi 5's V3D
+        // fall short of the desktop defaults, e.g. 15 inter-stage shader variables against 16 requested), but with
+        // this adapter's own texture size limits so a large window can still be drawn.
+        let required_limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("paperpulp"),
+            required_limits,
+            ..Default::default()
+        }))
+        .unwrap_or_else(|e| {
+            let info = adapter.get_info();
+            panic!("request device on {} ({:?}, {:?}): {e}", info.name, info.backend, info.device_type)
+        });
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| f.is_srgb())
+            .unwrap_or(caps.formats[0]);
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+                wgpu::PresentMode::Mailbox
+            } else {
+                wgpu::PresentMode::AutoVsync
+            },
+            // Low-latency swapchain: touches show up on the very next frame.
+            desired_maximum_frame_latency: 1,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        surface.configure(&device, &config);
+        // Use the requested sample count if this GPU supports it for the surface format; otherwise step
+        // down (4 → 1). Sample count 1 is always supported.
+        let features = adapter.get_texture_format_features(format);
+        let samples = [wanted_samples.max(1), 4, 1]
+            .into_iter()
+            .find(|&n| n == 1 || (n <= wanted_samples.max(1) && features.flags.sample_count_supported(n)))
+            .unwrap_or(1);
+        let msaa_view = Self::make_msaa(&device, format, config.width, config.height, samples);
+        let renderer = OverlayRenderer::new(&device, format, samples);
+
+        Self { window, surface, device, queue, config, msaa_view, samples, renderer }
+    }
+
+    fn resize(&mut self, w: u32, h: u32) {
+        if w > 0 && h > 0 {
+            self.config.width = w;
+            self.config.height = h;
+            self.surface.configure(&self.device, &self.config);
+            self.msaa_view = Self::make_msaa(&self.device, self.config.format, w, h, self.samples);
+        }
+    }
+}
+
+/// Fallback fonts worth trying, by job, in the order they're added: for each job the first file that exists wins.
+/// Symbols before emoji, so characters with both a text and an emoji form (☀ ❄) draw as text, the way they're typed.
+/// Apple Color Emoji is left out on purpose: it is ~180 MB and would all be read at startup; add it yourself with
+/// `desk.text.add_fallback_file(...)` if you want it.
+pub const SYSTEM_FALLBACK_FONTS: &[(&str, &[&str])] = &[
+    (
+        "symbols",
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "C:\\Windows\\Fonts\\seguisym.ttf",
+        ],
+    ),
+    (
+        "more symbols",
+        &["/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf", "/System/Library/Fonts/Apple Symbols.ttf"],
+    ),
+    (
+        "CJK",
+        &[
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+            "C:\\Windows\\Fonts\\msyh.ttc",
+        ],
+    ),
+    (
+        "emoji",
+        &[
+            "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf",
+            "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf",
+            "C:\\Windows\\Fonts\\seguiemj.ttf",
+        ],
+    ),
+];
+
+/// Add the first existing font for each job in `SYSTEM_FALLBACK_FONTS` as a text fallback. Returns the files used.
+pub fn add_system_fallback_fonts(text: &mut paperpulp_core::text::TextEngine) -> Vec<std::path::PathBuf> {
+    let mut used = Vec::new();
+    for (_job, candidates) in SYSTEM_FALLBACK_FONTS {
+        if let Some(path) = candidates.iter().map(std::path::Path::new).find(|p| p.is_file()) {
+            if text.add_fallback_file(path).is_ok() {
+                used.push(path.to_path_buf());
+            }
+        }
+    }
+    used
+}
+
+type FrameHook = Box<dyn FnMut(&mut Desk, f32)>;
+
+/// Simple desktop runner: hand it a title and a `Desk` and it handles Linux/macOS/Windows
+/// with MSAA vector text (4x by default, configurable) and low-latency same-frame touch response.
+pub struct DesktopApp {
+    title: String,
+    initial_size: (f64, f64),
+    desk: Desk,
+    hook: Option<FrameHook>,
+    gpu: Option<GpuState>,
+    pending: Vec<Event>,
+    cursor: Vec2,
+    modifiers: ModifiersState,
+    last_frame: Instant,
+    /// When the `on_frame` hook last ran (it can run between frames, without drawing).
+    last_hook: Instant,
+    /// Requested MSAA samples (falls back if the GPU can't do it).
+    msaa: u32,
+    /// Longest the frame hook may go unrun (seconds) while nothing else wants frames.
+    hook_interval: f32,
+    /// Most frames per second (0 = the monitor's refresh rate).
+    max_fps: f32,
+    /// Something outside the desk (resize, first show) wants a frame.
+    needs_redraw: bool,
+    /// Files are being dragged over the window, and whether the pointer has moved since (if it hasn't, its last
+    /// position is from before the drag and says nothing about where the files are).
+    file_drag: bool,
+    moved_during_drag: bool,
+    /// Ask winit for X11 (XWayland) instead of Wayland: winit 0.30 has no file drops on Wayland.
+    prefer_x11: bool,
+}
+
+impl DesktopApp {
+    pub fn new(title: impl Into<String>, #[allow(unused_mut)] mut desk: Desk) -> Self {
+        #[cfg(feature = "clipboard")]
+        Self::install_clipboard(&mut desk);
+        Self {
+            title: title.into(),
+            initial_size: (960.0, 560.0),
+            desk,
+            hook: None,
+            gpu: None,
+            pending: Vec::new(),
+            cursor: Vec2::ZERO,
+            modifiers: ModifiersState::empty(),
+            last_frame: Instant::now(),
+            last_hook: Instant::now(),
+            hook_interval: DEFAULT_HOOK_INTERVAL,
+            max_fps: std::env::var("PAPERPULP_MAX_FPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0),
+            msaa: std::env::var("PAPERPULP_MSAA").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(DEFAULT_MSAA),
+            needs_redraw: true,
+            file_drag: false,
+            moved_during_drag: false,
+            prefer_x11: std::env::var("PAPERPULP_X11").is_ok_and(|v| v.trim() == "1"),
+        }
+    }
+
+    /// Linux: run under X11 (XWayland) rather than Wayland, because winit 0.30 delivers dropped files on X11, macOS
+    /// and Windows but not on Wayland. Needs an X server or XWayland (Raspberry Pi OS desktops have one). The
+    /// `PAPERPULP_X11=1` environment variable does the same without recompiling. Elsewhere this does nothing.
+    pub fn with_x11(mut self) -> Self {
+        self.prefer_x11 = true;
+        self
+    }
+
+    pub fn with_size(mut self, w: f64, h: f64) -> Self {
+        self.initial_size = (w, h);
+        self
+    }
+
+    /// Plug the system clipboard into the desk (done by `new`; see `clipboard::copy`). The clipboard is opened on
+    /// the first copy and kept for the window's life: on X11 and Wayland the copied text lives in this process until
+    /// something else is copied (or a clipboard manager takes it), so it's gone when the app closes.
+    #[cfg(feature = "clipboard")]
+    fn install_clipboard(desk: &mut Desk) {
+        let mut board: Option<arboard::Clipboard> = None;
+        desk.set_clipboard(move |text: &str| {
+            if board.is_none() {
+                board = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+            }
+            match board.as_mut() {
+                Some(b) => b.set_text(text.to_string()).map_err(|e| e.to_string()),
+                None => Err("no clipboard".into()),
+            }
+        });
+    }
+
+    /// Add the system's usual symbol, CJK and emoji fonts as text fallbacks (see `add_system_fallback_fonts`), so
+    /// `→ ✓ ★`, `漢字` and `🦊` draw instead of `?`. Opt-in: it reads a few tens of megabytes of font at startup.
+    pub fn with_system_fonts(mut self) -> Self {
+        add_system_fallback_fonts(&mut self.desk.text);
+        self
+    }
+
+    /// Optional same-frame callback run after every `desk.frame(...)` so app code can react immediately.
+    pub fn on_frame(mut self, hook: impl FnMut(&mut Desk, f32) + 'static) -> Self {
+        self.hook = Some(Box::new(hook));
+        self
+    }
+
+    /// Multisample anti-aliasing: `1` (none: jagged edges, cheapest; good for a Raspberry Pi kiosk read from a
+    /// distance), `4` (default, smooth). Unsupported counts fall back to what the GPU can do. The
+    /// `PAPERPULP_MSAA` environment variable sets the starting value without recompiling.
+    pub fn with_msaa(mut self, samples: u32) -> Self {
+        self.msaa = samples.max(1);
+        self
+    }
+
+    /// How often the `on_frame` hook runs while nothing on the desk is moving (default 0.1 s, ten times a second).
+    /// Between frames it runs *without drawing*: only a change it makes (setting a `Var`, pushing a sample) costs a
+    /// frame. While the desk is animating it runs with every frame. `0.0` polls it as often as the display refreshes.
+    pub fn with_hook_interval(mut self, secs: f32) -> Self {
+        self.hook_interval = secs.max(0.0);
+        self
+    }
+
+    /// Cap the frame rate (default: the monitor's refresh rate; drawing faster only throws frames away). A lower cap
+    /// saves GPU on small boards: `with_max_fps(30.0)`, or the `PAPERPULP_MAX_FPS` environment variable.
+    pub fn with_max_fps(mut self, fps: f32) -> Self {
+        self.max_fps = fps.max(0.0);
+        self
+    }
+
+    /// Shortest time between frames: the cap, or the monitor's refresh (60 Hz if it won't say).
+    fn min_frame_gap(&self) -> f32 {
+        let refresh = self
+            .gpu
+            .as_ref()
+            .and_then(|g| g.window.current_monitor())
+            .and_then(|m| m.refresh_rate_millihertz())
+            .map(|mhz| mhz as f32 / 1000.0)
+            .filter(|hz| *hz >= 20.0)
+            .unwrap_or(60.0);
+        let fps = if self.max_fps > 0.0 { self.max_fps.min(refresh) } else { refresh };
+        1.0 / fps.max(1.0)
+    }
+
+    pub fn run(mut self) -> Result<(), winit::error::EventLoopError> {
+        let mut builder = EventLoop::builder();
+        #[cfg(target_os = "linux")]
+        if self.prefer_x11 {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            builder.with_x11();
+        }
+        let event_loop = builder.build()?;
+        event_loop.set_control_flow(ControlFlow::Poll);
+        // Other threads (bubbles via `Voice`, data feeds with a waker) wake the loop through this proxy.
+        let proxy = event_loop.create_proxy();
+        self.desk.waker().set_hook(move || {
+            let _ = proxy.send_event(());
+        });
+        event_loop.run_app(&mut self)
+    }
+
+    fn scale(&self) -> f32 {
+        self.gpu.as_ref().map(|g| g.window.scale_factor() as f32).unwrap_or(1.0)
+    }
+}
+
+impl ApplicationHandler for DesktopApp {
+    /// A `Waker` fired on some thread: draw soon.
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        self.needs_redraw = true;
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gpu.is_none() {
+            let attrs = Window::default_attributes()
+                .with_title(&self.title)
+                .with_inner_size(LogicalSize::new(self.initial_size.0, self.initial_size.1));
+            let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+            self.gpu = Some(GpuState::new(window, self.msaa));
+            self.last_frame = Instant::now();
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let scale = self.scale();
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(focused) => {
+                self.desk.set_focused(focused);
+                self.needs_redraw = true;
+            }
+            WindowEvent::Resized(sz) => {
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.resize(sz.width, sz.height);
+                }
+                self.needs_redraw = true;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Vec2::new(position.x as f32 / scale, position.y as f32 / scale);
+                self.moved_during_drag |= self.file_drag;
+                self.pending.push(Event::PointerMove(self.cursor));
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => match state {
+                ElementState::Pressed => self.pending.push(Event::PointerDown(self.cursor)),
+                ElementState::Released => self.pending.push(Event::PointerUp(self.cursor)),
+            },
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 30.0,
+                };
+                if self.modifiers.control_key() || self.modifiers.super_key() {
+                    if dy > 0.0 {
+                        self.pending.push(Event::Key(Key::ZoomIn));
+                    } else if dy < 0.0 {
+                        self.pending.push(Event::Key(Key::ZoomOut));
+                    }
+                } else {
+                    self.pending.push(Event::Scroll(self.cursor, dy));
+                }
+            }
+            WindowEvent::KeyboardInput { event: key_ev, .. }
+                if key_ev.state == ElementState::Pressed =>
+            {
+                let mapped = match key_ev.logical_key {
+                    WinitKey::Named(NamedKey::Enter) => Some(Key::Enter),
+                    WinitKey::Named(NamedKey::Escape) => Some(Key::Escape),
+                    WinitKey::Named(NamedKey::Space) => Some(Key::Space),
+                    WinitKey::Named(NamedKey::ArrowLeft) => Some(Key::Left),
+                    WinitKey::Named(NamedKey::ArrowRight) => Some(Key::Right),
+                    WinitKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
+                    WinitKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
+                    WinitKey::Named(NamedKey::Tab) if self.modifiers.shift_key() => Some(Key::BackTab),
+                    WinitKey::Named(NamedKey::Tab) => Some(Key::Tab),
+                    WinitKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
+                    WinitKey::Named(NamedKey::Delete) => Some(Key::Delete),
+                    WinitKey::Named(NamedKey::Home) => Some(Key::Home),
+                    WinitKey::Named(NamedKey::End) => Some(Key::End),
+                    WinitKey::Named(NamedKey::PageUp) => Some(Key::PageUp),
+                    WinitKey::Named(NamedKey::PageDown) => Some(Key::PageDown),
+                    WinitKey::Character(ref s) => {
+                        let ch = s.chars().next();
+                        if self.modifiers.control_key() || self.modifiers.super_key() {
+                            match ch {
+                                Some('+' | '=') => Some(Key::ZoomIn),
+                                Some('-' | '_') => Some(Key::ZoomOut),
+                                Some('0') => Some(Key::ZoomReset),
+                                _ => None,
+                            }
+                        } else {
+                            ch.map(Key::Char)
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(k) = mapped {
+                    self.pending.push(Event::Key(k));
+                }
+            }
+            // Files dragged from a file manager (X11, macOS, Windows; not Wayland: see `with_x11`).
+            WindowEvent::HoveredFile(_) => {
+                if !self.file_drag {
+                    self.file_drag = true;
+                    self.moved_during_drag = false;
+                    self.desk.files_hovering(true);
+                }
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.file_drag = false;
+                self.desk.files_hovering(false);
+            }
+            WindowEvent::DroppedFile(path) => {
+                // Several files arrive as several events in a row; each goes in on its own, which a `.multiple` tray
+                // collects and a single one ends up holding the last of.
+                let at = self.moved_during_drag.then_some(self.cursor);
+                self.desk.drop_files(&[path], at);
+                self.file_drag = false;
+            }
+            WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                let dt = (now - self.last_frame).as_secs_f32().clamp(0.0, MAX_FRAME_DT);
+                self.last_frame = now;
+                self.needs_redraw = false;
+
+                let Some(gpu) = &mut self.gpu else { return };
+                let scale = gpu.window.scale_factor() as f32;
+                let logical = Vec2::new(
+                    gpu.config.width as f32 / scale,
+                    gpu.config.height as f32 / scale,
+                );
+                let events = std::mem::take(&mut self.pending);
+                let list = self.desk.frame(logical, dt, &events);
+                if let Some(hook) = &mut self.hook {
+                    let hook_dt = (now - self.last_hook).as_secs_f32().clamp(0.0, MAX_FRAME_DT);
+                    self.last_hook = now;
+                    hook(&mut self.desk, hook_dt);
+                }
+
+                let frame = match gpu.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(f)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        gpu.surface.configure(&gpu.device, &gpu.config);
+                        return;
+                    }
+                    _ => return,
+                };
+                let resolve_view = frame.texture.create_view(&Default::default());
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("paperpulp_pass"),
+                        color_attachments: &[Some(match &gpu.msaa_view {
+                            // Multisampled: draw into the MSAA target, resolve into the window.
+                            Some(msaa) => wgpu::RenderPassColorAttachment {
+                                view: msaa,
+                                depth_slice: None,
+                                resolve_target: Some(&resolve_view),
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                    store: wgpu::StoreOp::Discard,
+                                },
+                            },
+                            // MSAA x1: draw straight into the window.
+                            None => wgpu::RenderPassColorAttachment {
+                                view: &resolve_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            },
+                        })],
+                        ..Default::default()
+                    });
+                    gpu.renderer.render(
+                        &gpu.device,
+                        &gpu.queue,
+                        &mut pass,
+                        &list,
+                        gpu.config.width,
+                        gpu.config.height,
+                        scale,
+                    );
+                }
+                gpu.queue.submit([encoder.finish()]);
+                gpu.queue.present(frame);
+            }
+            _ => {}
+        }
+    }
+
+    /// Redraw now if input is waiting or the desk is due; otherwise sleep until it is.
+    /// A slow rotary chart, say, asks for one frame per visible half-pixel of paper travel.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gpu.is_none() {
+            return;
+        }
+        // The app's hook polls on its own schedule *without drawing*: it reads sensors, sets Vars, and only a real
+        // change (which wakes the desk) costs a frame. A still app with a hook draws nothing at all.
+        let hook_due = self.last_hook + Duration::from_secs_f32(self.hook_interval.min(3_600.0));
+        if self.hook.is_some() && Instant::now() >= hook_due && self.desk.next_frame_in() > 0.0 {
+            let now = Instant::now();
+            let dt = (now - self.last_hook).as_secs_f32().clamp(0.0, MAX_FRAME_DT);
+            self.last_hook = now;
+            if let Some(hook) = &mut self.hook {
+                hook(&mut self.desk, dt);
+            }
+        }
+        let gap = self.min_frame_gap();
+        let Some(gpu) = &self.gpu else { return };
+        let wait = self.desk.next_frame_in().max(0.0);
+        // Never faster than the display can show (or the cap): with mailbox presentation nothing else stops a
+        // continuous animation from drawing as fast as the GPU can go, and the extra frames are thrown away.
+        let wait = wait.max(gap);
+        let due = self.last_frame + Duration::from_secs_f32(wait.min(3_600.0));
+        // Input and wake-ups draw as soon as the next frame slot opens (at once after idle; within one refresh
+        // while animating, so a 1000 Hz mouse can't outrun the display either).
+        let slot = self.last_frame + Duration::from_secs_f32(gap);
+        let urgent = self.needs_redraw || !self.pending.is_empty();
+        let now = Instant::now();
+        if (urgent && now >= slot) || now >= due {
+            event_loop.set_control_flow(ControlFlow::Poll);
+            gpu.window.request_redraw();
+        } else {
+            let mut until = if urgent { slot } else { due };
+            if self.hook.is_some() {
+                // Wake for the hook's next poll too (it runs without a frame unless it changes something).
+                let next_hook = self.last_hook + Duration::from_secs_f32(self.hook_interval.max(gap));
+                until = until.min(next_hook);
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(until));
+        }
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    #[test]
+    fn system_fallbacks_take_at_most_one_font_per_job() {
+        let mut text = paperpulp_core::text::TextEngine::new();
+        let used = super::add_system_fallback_fonts(&mut text);
+        assert!(used.len() <= super::SYSTEM_FALLBACK_FONTS.len());
+        eprintln!("fallbacks here: {used:?}");
+        let _ = text.measure(paperpulp_core::text::FontRole::Ui, "→ ✓ ★ 漢字 🦊", 14.0);
+    }
+}

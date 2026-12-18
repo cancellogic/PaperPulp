@@ -1,0 +1,667 @@
+# PaperPulp handoff — Rotary Chart rework (2026-12-14)
+
+## Where we started
+`instrument_bench`'s rotary chart looked wrong: the paper and the ink seemed to turn at different
+speeds. Diagnosis: they turned at the **same rate in opposite directions**. The grid spokes used
+`+rot` (clockwise in y-down screen space) while the ink trail used `−age` (counter-clockwise), so the
+trace slid across the paper at 2× the paper speed. Underneath that, the "clock" was a count of pushed
+samples, so `set_samples` (one bump per batch) could also desync the paper from the ink.
+
+## Decisions made together
+- **Paper turns clockwise** (`SPIN = +1`). Real units often have a direction/speed switch; we don't need one.
+- **Time drives the paper, not sample count.** Two clock modes:
+  - `ChartVar::live(period)`: monotonic `Instant` from chart creation. No RTC or wall-clock
+    dependence, so a Raspberry Pi without an RTC (or an NTP jump) can't tear the chart.
+  - `ChartVar::playback(period)`: the producer owns time (`push_at`, `advance_to`, `seek`).
+- **Missing data = pen up = gap.** A gap longer than `max_gap` (default period/20) lifts the pen;
+  `f32::NAN` / `lift_pen()` lifts it explicitly.
+- **Old ink:** fresh for one turn, then dries to a paler OKLCH shade and fades out by turn two
+  (`InkLife::Fade`). Alternative `InkLife::FreshSheet` = new paper every revolution.
+- **Pen:** linear solenoid on the pen radius at 3 o'clock; coil housing outside the bezel, plunger rod
+  to a clear acrylic carriage. Filled nib = pen down, hollow nib = pen lifted.
+- **Redraw paced by rotation speed:** a piece reports `next_frame_in()`; the chart asks for a frame per
+  half-pixel of rim travel, capped at 1 s.
+
+## What was built
+- `crates/paperpulp-core/src/widgets/chart.rs` (new): `ChartVar`, `InkLife`, `RotaryChart`, plus `paper_angle()`,
+  the single formula shared by ink and grid. Storage: "the paper is the buffer", 3 revolution pages
+  × 1440 angular slots of `lo/hi/first/last`. Memory and draw cost are fixed whatever the sample rate or period.
+- `RotaryChart` moved out of `plotter.rs`; `ScopeVar` stays as the oscilloscope's last-N buffer.
+  **API break:** `RotaryChart::new` now takes a `ChartVar`. An adapter from `ScopeVar` was dropped on
+  purpose, because it would have revived the count-based clock that caused the bug.
+- `Piece::next_frame_in()` (default `0.0` = every frame); aggregated by `Accordion`, `Pocket`, `Desk::next_frame_in()`.
+- `paperpulp-desktop`: `about_to_wait` now sleeps (`ControlFlow::WaitUntil`) until the desk is due, and
+  redraws immediately on input or resize. New `DesktopApp::with_hook_interval(secs)`; without it, an `on_frame`
+  hook keeps frames at full rate (old behaviour).
+- `instrument_bench`: chart is `ChartVar::live(8.0)` with two turns back-filled; Power off lifts the pen.
+- 8 new tests in `chart.rs` (direction, ink rides paper, gaps/NaN, draw-through, fade/fresh-sheet,
+  bounded memory, seek/stragglers, redraw pacing). 34/34 core tests pass; no new clippy warnings.
+
+## Session 2 addendum — breathing (same evening)
+- **Decision:** breathing is a hint that a pocket/radial opens or closes. It runs at a gentle 6 fps
+  (`motion::BREATH_FRAME`) and **freezes completely when the window loses focus** (no frames
+  requested for it, phase held still, resumes on focus).
+- `Desk::set_focused(bool)` → `Pocket::awake` / `RadialWheel::set_awake`; desktop host forwards
+  `WindowEvent::Focused`. Open pockets now also report their visible contents' wake needs.
+- Desktop dt cap raised 0.05 → 0.25 s (`MAX_FRAME_DT`): at 6 fps the old cap made accumulated clocks
+  (breath, `WatchFace`, caret blink) run at ~30% speed. Safe because `Spring`/`Impulse` clamp their own steps.
+- Breathing *phase* stays continuous: if something else is already redrawing at 60 fps, the breath looks
+  smooth for free; 6 fps is only what it asks for on its own. (If you'd rather it always looks
+  6-fps-steppy for consistency, quantize `breath_clock` in `breath_wave`.)
+- Test: `breathing_paces_at_six_fps_and_freezes_without_focus` (35/35 passing).
+- **Rule agreed:** live instruments (scope, chart pen/readout, gauges) keep full frame rate,
+  focused or not; only *hints* (breathing) are paced/frozen. A 6 fps oscilloscope = mounting frustration.
+- **Known gap this exposes:** on slow charts the 1 s redraw cap also throttles the pen carriage and
+  readout, which are live. Fix is wake-on-data (next steps #2), now promoted to first priority.
+
+## Session 3 addendum — zoom gestures (same evening)
+- **Why:** a noisy sensor on a slow chart becomes an overlapping scribble. Magnifying (the `Loupe`)
+  would only enlarge the scribble; *unrolling* a wedge into an XY strip separates turns and lets noise
+  read as a band.
+- **Gestures (agreed):** drag on the disc sweeps a wedge snapped to 1/60-turn "minute" marks (amber tint
+  while dragging, header shows `n/60 · span`); release flips the card to the strip; any click flips back.
+  A quick "O" near the hub sweeps a full turn → whole series (falls out of the unwrapped-angle
+  accumulator); a plain hub click does the same. Chosen without asking: plain click on paper = 5/60 wedge
+  around it; hovering previews that wedge.
+- **Strip view:** time → x, value → y on graph paper whose minute/spoke/index lines match the disc.
+  Per slot: lo..hi band + mean line (`InkBlot` gained `sum`/`count`). Wedge views overlay the previous
+  turn faded underneath ("compared to last time"); whole view is one continuous timeline coloured by age.
+  The live edge shows as a hairline + pen dot when the window includes now.
+- Selections are in chart time (`Selection::Window{t0,t1}` / `Whole`), so a zoomed wedge is paper-fixed.
+- Math: `time_at_angle` (inverse of `paper_angle`), `select_sweep`, `select_click`; tests cover the
+  inverse, snapping, drag/click/hub/O gestures, flip-back, and slot means. 39/39 passing.
+- **Honest limit seen in renders:** the strip can't beat slot resolution (period/1440). When each slot
+  holds about one reading (8 s or 1 min demo turns at 20 Hz), the band collapses and the mean line *is*
+  the raw noise. The band only pays off with many readings per slot, i.e. the real case (hour/day
+  charts). Optional `with_pen_damping` would be the authentic smoother if wanted.
+
+## Session 4 addendum — instrument philosophy (2026-12-15 morning)
+- Agreed principle written into `DESIGN.md` §1.6 and new §8: instruments do what the real one does
+  (function over costume); few instruments; well-placed hub menus; out-of-range must be
+  impossible to miss (operating + safety bands, colour+shape+motion+text, latch until acknowledged,
+  hysteresis, alarms never paused).
+- Rotary chart hub-star menu discussed (speed, history, rescale, readout, whole series), not built.
+  Prerequisites found: raw (unclamped) storage, time-bin storage independent of period, piece-opened
+  radial menus. These are listed in DESIGN §8.6.
+- Logic analyzer added to the instrument set (DESIGN §8.5): decode-first, named channels, triggers,
+  cursors; data via VCD import, live feed later. User context: owns one but rarely uses it, for fear of
+  frying the laptop over USB. Discussed USB isolators, grounding, and a Pi as a sacrificial capture host.
+  Signal debugging isn't the user's strength, so favour decoding and plain-language readouts.
+  Decided: PaperPulp is GUI only. It displays annotations; decoders (SPI, I²C; UART rarely) live outside the core.
+- Trimming: the user felt the chart was overbuilt. Plan: drop ornament (FreshSheet, 8-step fade) when
+  next in that file. Not done yet.
+
+- **Reversal, same morning:** logic analyzer dropped. The boundary agreed in DESIGN §8.1a: PaperPulp presents
+  values and alerts on them; the app knows where values come from. The scope trigger and the spectrum FFT
+  are flagged to re-check against it.
+- **Next session: DialGauge with operating/safety bands and alarms** (DESIGN §8.4), as the first user of
+  the shared instrument contract.
+
+## Session 5 — DialGauge built to DESIGN §8.4 (2026-12-15)
+- **User context:** his brother-in-law makes custom industrial dials with operating and safety ranges printed on
+  them. Rule: *if programmed in, it appears; if left out, it doesn't* (Rust `Option`s). The pain point from a
+  soy plant: waiting at gauges to "debug" decanter problems → ghost needles give memory without waiting.
+- **API (breaking):** `DialGauge::new(title, Var<f32>)`, value in engineering units (was 0..1).
+  `tachometer` = kRPM with safety high 6.4; `fuel` = % with operating 22..100 (below = caution, not alarm).
+  `GaugeZone`/`with_zone` removed; `GaugeState`, `TrendPer` exported.
+- **Agreed behaviour:** 2 Hz flash (I flagged 3 Hz sits at the photosensitivity line; user agreed). Tap
+  acknowledges, and that tap does nothing else (won't move an interactive needle). Min/max reset is a separate,
+  deliberate 1 s hub hold. Status words come from the app; the gauge never guesses STARTUP/SHUTDOWN.
+- **Fixed on the way:** the old `set_from_pointer` used a different centre than the drawn dial.
+- 9 new gauge tests (49 total pass). Renders checked headlessly for every rim state and Compact fold.
+- Bench: tach/fuel now real units; new fully dressed "Boiler #2 Pressure"; Drive=HI pushes it past 150 PSI.
+- **Not yet:** gauges still poll every frame (no wake-on-data); no hub menu (acknowledge-all / reset belong
+  there later); ghost spacing is per-gauge real time, not synchronized across gauges.
+
+## Session 6 — gauge refinements from first look (2026-12-15)
+- User: the rate-of-change readout is very nice. Then the corrections:
+  - **Needle never changes colour** (an operator must never hunt for a line that "hides" when unsafe).
+    Ghosts and the value arc follow the constant needle colour; only the value *text* turns red.
+  - **Hub star → radial menu**: Acknowledge alarm (✓), Reset min/max (↺), Reset all (trash). This replaces the
+    1 s hub hold. A tap elsewhere on the face still acknowledges (my call, easy to drop if you want everything
+    in the menu). No right-click: PaperPulp has no such event, and plant panels are touchscreens anyway.
+  - **Liveries:** White, Navy, Forest, Amber, Brown, plus Classic. Colours are linear light, so "dark" values
+    must be numerically low (the first attempt rendered as mustard and medium blue).
+  - **Hazard ring: half width.**
+- **Framework:** `Piece::take_radial_request()` + `RadialRequest` (public). Any piece can open the radial.
+- **Bug found and fixed in RadialWheel:** press-drag-release selection fired on a plain click when the wheel
+  bloomed with a petal under the pointer (it would silently "Acknowledge alarm"). Release now selects only
+  after a real drag (>8 px). Regression test added.
+- Unit/trend line: never trims a number; drops the unit word first ("PSI +59.4/min" → "+59.4/min").
+- Bench: Tach = Navy, Fuel = Brown, Boiler = White.
+
+## Session 7 — second gauge pass (2026-12-15)
+- Black livery added (Classic is the theme's grey). Navy/Forest/Amber darkened further.
+- "Reset all" (= acknowledge + reset min/max, as the user guessed) replaced by **Size**: toggles a 3x digital
+  readout (`with_big_digits`), drawn under the needle. User liked that the radial leaves the digital reading visible.
+- **Alarm growth:** while unacknowledged, the dial springs out to fill its own card; it settles back on
+  acknowledge (even if still unsafe: the point is "have you seen this?"). The title moves to a plate so the
+  gauge stays identified. It grows within its card only; growing the card in the accordion layout would be a
+  framework change (possible future: alarm-priority layout).
+- Input uses the same live geometry as drawing (`dial_now`), so the hub star is clickable mid-growth.
+- 52 tests pass. Renders checked: 7 liveries, big digits (Open + Compact), grown alarm in square and wide cards.
+
+## Session 8 — SIZE flip-flop and alarm-priority layout (2026-12-15)
+- Size petal label flip-flops: `SIZE` (press to grow) / `size` (press to shrink). The toggle already worked;
+  the old "Normal digits" label didn't read as the same button.
+- **Card size, as the user asked:** new `Piece::layout_weight()`. A weight >1 multiplies the piece's share of its
+  accordion (both Stack columns and the 1-D concertina) *and* puts it first in the keep-unfolded order.
+  Nested accordions pass the max weight up. Gauges return 1→2 on the same spring as the dial growth.
+- **Why priority mattered:** unfolding used to go purely by "most recently touched", so an alarming gauge nobody had
+  touched was the *first* thing folded into a spine when the window shrank.
+- Gotcha for tests: pieces count as touched in the order they're added (the last added = most recent).
+- 54 tests pass; render checked: the calm row vs the alarm row (the boiler card widens ~40%, neighbours stay open).
+
+## Session 9 — gauges stack (2026-12-15)
+- Complaint: in Stack layout each gauge claimed a full-height column despite square cards.
+- `Piece::stack_kind()` (default `"control"`); `DialGauge` and `WatchFace` are stackable as `"dial"`.
+- Column packing (`Accordion::pack_columns`, used by Stack and Bookends): same kind only, existing count cap,
+  and *every piece must still fit at its Open height*, so gauges stack 2-up at bench height and stay readable.
+  Plain "mark gauges stackable" was rejected: the Tach would have been wedged under the switches at switch height.
+- Bench at 1380x490: switches | Tach+Fuel | Boiler+Chrono | Scope | XY | Chart. 55 tests pass.
+- RotaryChart is now a stackable "dial" too (user: "the rotary recorder is a dial"). Stacking groups only
+  *consecutive* same-kind pieces, preserving the author's order; in the bench the recorder comes after the scope
+  and XY, so it keeps its own column. Five dials at 490 px always leave one alone (2 per column).
+- Bench reordered to showcase stacking: [Tach | Fuel] [Boiler | Chart Rec] [Chrono], then Scope, XY.
+- **Resizing is the headline** (the user is proud of how it handles that impossible-to-win situation, and
+  rightly so). The bench header and first popup now invite it; popups stack (the last added shows first), so the
+  resize tip leads and the alarm tip follows. Popup text is one clipped line, so the key phrase goes first.
+- A resize gallery was rendered headlessly at 1380x490, 900x520, 520x820, 1400x180, 300x220 and 1200x40:
+  no overlap at any size.
+
+## Session 10: acknowledge is deliberate only
+- Tap-anywhere acknowledge removed. On a plant touchscreen a sleeve or palm could silence a safety alarm. Only
+  the hub star → "Acknowledge alarm" acknowledges. Face hint now reads "hub menu: ack".
+- The user asked me to stop "meekly" pointing out problems: say plainly when something is wrong and what to do.
+- Platform note: my renders use the CPU `testkit` rasterizer (no winit/wgpu/GPU), so they validate layout and
+  drawing math but say nothing about the desktop host on any OS. The user will test on Mac, PC, and maybe a Pi.
+
+## Session 11: performance (Pi 5 concern; tinsel runs 20 to 30 fps there when busy)
+- New ignored benchmark: `cargo test --release -p paperpulp-core --test perf_report -- --ignored --nocapture`
+  (headless, CPU only: layout + tessellation; GPU upload and present are not included). Runs on a Pi over SSH.
+- x86 numbers: dressed gauge ~0.1 ms, scope ~0.1 ms, watch ~0.03 ms, **RotaryChart ~1.4 ms / 20k triangles**,
+  full bench ~1.3 ms / 22k triangles. The chart is ~90% of the frame.
+- Cause: the chart strokes every slot (1440 per turn x 2 turns) though the rim is ~500 px around, about 5 segments per pixel.
+  **Recommended fix (not yet done):** merge slots to ~1 per screen pixel before stroking, keeping min/max so spikes survive.
+- Text is fine: glyph meshes are cached by (font, version, char) in em units, so animated sizes cost nothing extra.
+- **Tinsel data from the user:** ~9% CPU, ~85% GPU on a Pi 5 at ~1500x720 when pushed, so the Pi is GPU-bound.
+  For PaperPulp the GPU costs that matter are full-window redraws and MSAA, not triangle count.
+- **Done: configurable MSAA.** `DesktopApp::with_msaa(n)` or `PAPERPULP_MSAA=1` (no recompiling). Default 4.
+  Unsupported counts step down safely (8→4, 2→1). MSAA is PaperPulp's *only* anti-aliasing, so x1 means jagged
+  edges: fine for a kiosk read from a distance, ugly up close. Built and compiled here, **not run on a display**.
+- **Pi-focused next steps, in order:** (1) wake-on-data, so a gauge redraws only when its value changes (the
+  cheapest frame is the one not drawn); (2) idle audit of the other widgets; (3) chart slot merging (CPU, which
+  matters because GPIO work competes for the CPU and can add timing jitter).
+- Not measured: GPU upload of ~22k triangles (~1.5 MB of vertices) per frame, and what the Pi's driver makes of it.
+
+## Session 12: speech and thought bubbles (2026-12-16)
+- User request: "how simple can we make it to display a message? Does it eat print! for breakfast?" Findings: `Label`
+  is frozen once added, `Popup` is a one-line banner, `TextVar` isn't thread-safe, and nothing captures stdout.
+  Agreed not to hijack real stdout (OS-specific fd tricks); plan a `pp_println!` macro plus an optional `log` bridge.
+- Agreed design (user's ideas: comic bubbles, star reveals choices, anything can talk, linked balloons):
+  see DESIGN §8.1b. Built today: step 1 (say/think, timing, chains, placement) + choices via the star radial.
+- New `bubble.rs`: `Voice` (Arc<Mutex> queue), `Bubble` (shared handle with the answer), `BubbleLayer` in the Desk.
+  Real monotonic time from first *shown* (a bubble nobody could see never times out). Placement is scored:
+  covering a piece = 1x area, covering another *speaker* = 6x (avoid "who said that?"); urgent pieces, the speaker
+  and the popup are illegal. Tail tips bite 6 px into the speaker's card so the connection is unmistakable.
+- Learned the hard way (render): "first legal spot" made two chains cross and read as the wrong speaker. Scoring fixed it.
+- Shared `draw_star` (gauge hubs + question bubbles). `Accordion::urgent_rects()`.
+- Bench: the Chrono thinks a hint; the Scope asks the Manjaro question (the answer gets a reply); Tach and Fuel comment
+  when Drive flips. 8 bubble tests (64 total). `Snap` struct replaced an anonymous 7-tuple (clippy was right).
+- Fixed in passing: the `with_msaa` / `with_hook_interval` doc comments, tangled by my MSAA edit yesterday.
+- **Still to do (the agreed order):** `ask_text()` (text field inside a bubble); teleprinter + `pp_println!` + `log`
+  bridge (and bubble overflow into it); help mode ("?" + `Piece::help()`).
+- **Pockets talk** (user: "mmhhh... I'm in here... so squished..."). New `Speaker` enum (`Piece`, `Pocket`, `InPocket`)
+  with `From<usize>` and `From<PocketId>`, so `desk.say(gauge, ..)` and `desk.think(pocket, ..)` both read naturally.
+  **Breaking:** `add_pocket` returns `PocketId`, not `usize` (so piece and pocket ids can't be confused);
+  `desk.pocket(id)` / `desk.pocket_mut(id)` added; scrunch_bench updated. A piece in a closed pocket speaks through
+  the tab, and from itself once the pocket opens. Pocket tabs and bodies count as obstacles in placement. 66 tests.
+
+## Session 13: making say/think right (it's PaperPulp's signature, per the user)
+- My own review listed 9 issues; the user added #0 "land on blank space" and decided: dedupe (1), float with no
+  jumps (2), wake from threads (3), and a haiku-style length rule (4). Built and tested all of them:
+  - **Calm space:** a busyness grid from last frame's mesh, counting triangles touching each 16 px cell ("layers of
+    drawing"). Score = mean + 0.5 x peak cell (so a lone switch can't hide inside a calm average) + a talker penalty.
+    Vertex density alone rated a plain *dial face* as calm; the peak term was added after it covered the Power toggle.
+  - **Dedupe:** the same live text, kind and speaker returns the existing handle. Safe to `say` every frame.
+  - **Floating:** each chain keeps a pos/target and glides (slow 2.5/s to a calmer spot, fast 10/s off an illegal
+    one). If the straight path crosses the speaker or forbidden ground, it *hops*: fades out, moves, fades in.
+  - **Wake:** new `wake.rs` `Waker` (coalesces to one wake per frame). The desktop host connects it to a winit
+    `EventLoopProxy` + `user_event`. `Voice` wakes automatically; `ChartVar::with_waker(desk.waker())` opts in.
+  - **Haiku:** max 3 lines with "..."; `is_truncated()`, `was_seen()`, `is_visible()`, `set_text()`, `text()`.
+- **A hollow test caught by a render:** the first glide test passed with *no bubble on screen* (empty loops). It
+  now requires visibility every frame, no visible jumps (big moves only while faded to 0), and never covering the
+  speaker while visible. Lesson: assert that the thing exists before asserting about it.
+- 74 tests pass (the glide test now alarms whichever gauge the bubble chose, so it holds whatever the scoring prefers).
+- **Length rule, final (user's design):** 4 lines, then a **yellow** circle badge with "..." at the end of the last line
+  (I flagged that yellow means caution on gauges; the user chose yellow anyway: their call, now recorded). Clicking
+  the badge expands to the whole message; the user leaned toward growth plus full display as clearer communication.
+  Expanded: up to ~45 % x 70 % of the window, countdown paused, size changes animate (text clipped to the growing
+  outline, anchored on the speaker side). The body still dismisses or opens choices; the badge is its own target.
+- **Bug caught by render:** expanding in a tight window made the bubble *vanish* (the wider size had no legal spot).
+  It now tries widths 100/85/70/55 % and then the collapsed size, so it unrolls taller instead. Regression test added.
+- 76 tests pass.
+- Remaining from my review: #7 bubbles eat clicks on controls underneath (needs `Piece::is_interactive`), #8 keyboard
+  (Esc/Enter), #9 `PieceId` newtype before publishing, plus string vs. typed choice ids (user's call).
+
+## Session 14: kinder demo, Help tour, no crossed tails
+- User: "our text bubble shouldn't threaten to replace windows :(". The Manjaro question is gone. The Chrono now asks
+  "Break in 12 minutes? I can nudge you." (Yes / I'm on a roll) and **follows through** 12 minutes later
+  (std `Instant`; local wall-clock time would need the `chrono` crate, because std can't read the time zone).
+  User: "that nudge is great."
+- **Help button** (bulb glyph) in the controls column: pressing it starts a 12 s tour in which nine lines from the
+  pieces themselves (speech and thought) explain PaperPulp: vector/lyon, folding, real-gauge bands and latched
+  alarms, calm-space bubbles, stars = menus, time-driven chart, idle sleep, no assumed answers.
+- **Render caught crossed tails** at the tour's busiest moment: the Scope's bubble sat over the Chrono's card and
+  vice versa. Fix: each placed chain records its tail line; a candidate whose tail crosses one, or whose balloon
+  lies across one, gets `CROSS_PENALTY`. Re-render: no crossings. Unit test for the segment math.
+- **Still visible:** a tour bubble can cover the Help button (review item 7: `Piece::is_interactive` so placement
+  avoids controls). That's the next bubble task, with keyboard (8) and `PieceId` (9).
+
+## Session 15: drag, pin, straw (2026-12-16)
+- User: drag with a first-button press-and-move (touch-friendly); the **tail, not the bubble**, goes see-through while
+  away from the speaker ("a quick taper to a long straight thin straw at 25% opacity"); a dropped bubble stays put;
+  "perhaps an alarm should or could nudge".
+- Built: **everything acts on release** (fixes the old dismiss-on-press). >8 px of travel = drag. `Float` gained
+  `pin` and `carried`; pinned chains skip the calm-space search and are laid out first. **Alarms > user > guess:** if the
+  pin overlaps forbidden ground or leaves the window, `nearest_clear` (rings of 8 px, 24 directions) finds the closest
+  clear spot; the pin is remembered and the chain returns when it clears. A held statement's clock pauses, and dropping
+  it restarts the clock. Straw = opaque taper + two-tone hairline (ink edge, paper core, ~25 %); on the dark liveries a
+  pure-ink hairline vanished in the render, hence two-tone. Thought chains trail faint dots.
+- I pushed back on one point of the user's reasoning: we don't "let them resize so why respect their wishes". A resize is also the user's wish.
+  The one thing allowed to override the user's placement is an alarm, because hiding an alarm is the failure we exist to prevent.
+- Tests (+6): release-not-press, drag+pin+straw, alarm nudge keeps pin, resize-in-and-back, held clock, question
+  drag vs click. 83 pass.
+- Noticed, not fixed: a thought bubble's leading "..." looked clipped by ~1 px at the left in one render.
+- **Next, agreed in principle:** a comic-book short-story example (the user: a cranky pressure gauge isn't the right audience for
+  a talking UI). Waiting on the user's answers about the story before building it.
+
+## Session 16: the bench tells a story (2026-12-16)
+- User's story, built as a state machine (`Story`, `Beat`, `Lunch` at the bottom of instrument_bench.rs). Every beat
+  waits for the reader's action; timers only pace it and add one gentle nag if someone seems stuck.
+  1. Chrono reads **11:57:00** and asks "Lunch time is in 3 minutes. Need a nudge?" Nothing else happens (no popups,
+     no pocket mumble) until Drive goes **HI**.
+  2. Tach: "Here we go!" → Boiler #2 goes over → Boiler status word **SPILL** → popup from **Carla** (Engineering):
+     reduce the drive speed. Done when Drive is LO; her notice retires itself.
+  3. **Fred** (Accounting): "reset the max/min on gauge six". Boiler thinks "Accounting counts their own way. He
+     means me: try the star on my hub." Done when the Boiler's min/max reset counter goes up.
+  4. **Che**: spill mopped up, cancel the alarms (Tach and Boiler both latch in HI). Done when none are unacknowledged.
+     If they were already acknowledged, Che says so instead.
+  5. Boiler: "Back in the green. Thanks, crew." → resize-invitation popup → pocket mumble.
+  - The **lunch subplot runs on the Chrono's own clock**: at noon it announces "It's NOON! LUNCH TIME!" (if you said
+    yes), cheerfully, whatever is flashing (user: "I kind of like the clock happy to announce in mid disaster").
+    If nobody answered, it doesn't assume a yes. Pausing the Chrono (click it) postpones lunch, which seems right.
+- New API this needed (real gaps, not demo hacks):
+  - `DialGauge::watch() -> GaugeWatch`: state, unacknowledged alarm, and counters of acknowledgements and min/max
+    resets, still readable after the gauge is handed to the desk. Any app logging operator actions needs this.
+  - `Desk::popup` now returns a `PopupHandle` (`dismiss`, `is_dismissed`): a notice can retire itself when its
+    request is met. (Return type changed from `()`; callers that ignore it are unaffected.)
+  - `Desk::ask` / `Voice::ask(speaker, text, &[(label, id)])`: the third verb next to say/think.
+  - `WatchFace::with_time_of_day()`: readout `h:mm:ss` instead of the stopwatch `mm:ss.t`.
+- I kept `say`, not `speak` as the user typed: comics say "says", it's shorter, and say/think/ask are all plain verbs
+  of what a character does. One name per verb; no aliases.
+- Verified: unit tests (+4, 87 pass) and a headless run of the actual `Story` code with a simulated operator
+  (beats Quiet → Revving → Carla → Lull → Fred → Che → Ending → Done, notices retiring themselves). **Not** run on a
+  real display: the pacing feel (2 s after HI, 3 s lulls, nags at 15/20 s) needs a human.
+- The old 12-minute break nudge is gone (lunch replaces it). The Help tour is unchanged.
+- **Shutdown side plot** (user: "the power button is tempting"), `Line` in the bench, independent of the main beats
+  like lunch. First Power-off: Tach thinks "Zero RPM... there goes today's production target."; Chart Rec thinks
+  "Pen's up. That gap stays in the record forever." (shows the pen-up gap feature); after 4 s **Fred** calls: "Isn't
+  there some way to make up for lost time?" Power back on retires his note, and if the disaster hasn't started yet the
+  Tach adds "HI on the Drive would make up time... just saying." That incidentally solves "how would a first-time
+  viewer know to try HI". Later shutdowns get one thought (Fuel, about the quarterly report), and Fred doesn't
+  call again. Checked headlessly with two shutdowns, one before and one mid-story.
+
+## Session 17: training in scrunch_bench (the T-shirt example) (2026-12-16)
+- User: "add a help button that pops up paperpulp training on 'ask say think' and how to code very simple things".
+- Built `Training` (bottom of scrunch_bench.rs): **Help** (bulb) is the teacher. Seven lessons: say, think, ask,
+  bubble life (`for_secs` / `until_clicked`), a shared `Var` (body turns teal everywhere), a button you add and poll
+  (waits for you to press Reset), a popup. Each lesson shows one line of real code in a bubble, then *runs exactly
+  that*, then the teacher **asks** "Next?" (Next / Again / Stop) on its star, so the lesson uses what it teaches.
+  Ask and button lessons wait for you, with one hint if you seem stuck. The opening popup now points at Help.
+- Library changes this needed:
+  - **Code lines in bubbles:** a paragraph wrapped in backticks is drawn in the mono face, keeps its spaces, and lines
+    up on one left edge with the other code lines. Long code lines break after a space, comma, bracket, dot or
+    semicolon near the end, else by character. `wrap_lines` now returns a `Wrapped` struct with a per-line `code` flag.
+  - **Bubbles avoid covering controls** (review item 7, done in a simpler form): `Accordion::control_rects()` =
+    stackable pieces of kind "control"; covering one costs `CONTROL_PENALTY` (80) × sqrt(share of it hidden). The
+    render showed lesson 6's bubble sitting on the Reset button it asked you to press; now it sits beside Help.
+    Cards with sliders inside (N-Gon) are not "controls" by this rule; a per-piece hook can come later if needed.
+  - `Desk::last_added()`: the index of the piece just added, because `add_bound`/`add_button`/`add_text` return
+    values, not indices, so a button couldn't speak. A stopgap; the `PieceId` type (pre-publish item) should replace raw indices.
+- Verified: all seven lesson boards fit in four lines at the bench's window size (renders checked, lessons 3 and 6
+  eyeballed); a headless walk-through of the real `Training` code with a simulated operator clicking star menus
+  went Showing → Running → Asking for all seven lessons and ended Idle, saw the teal Var change and the popup.
+  +1 unit test (code-line wrap). 88 pass. Not run on a real display.
+
+## Session 18: LICENSE, README, hello example, spots, web-time (2026-12-16)
+- User: the Mac ran the previous build fine; Pi still not tried ("I will get there"). MIT except the fonts.
+- **LICENSE** (MIT, "cancellogic and the PaperPulp contributors": the user should confirm the name to use).
+  **OFL.txt** in `crates/paperpulp-core/assets/fonts/`, built from the upstream repos' own OFL.txt (identical bodies;
+  both copyright lines kept), plus a fonts README. Font name tables confirm OFL 1.1, no Reserved Font Names, and our
+  files are byte-identical upstream *variable* fonts. (The Mono's default instance is ExtraLight, but `TextEngine`
+  already sets wght 560 on both, so nothing to fix. I checked before claiming a bug.)
+- **README.md:** what it's for and not for, install Rust (rust-lang.org/tools/install), running the examples, a git
+  dependency (assumes the repo will be **github.com/cancellogic/paperpulp**; change it if not), the hello code,
+  a say/think/ask table, a gauge snippet, an honest WebAssembly status, crates, licenses. Both Rust snippets were
+  compiled as a throwaway example before removal. Picture: `docs/images/hello_triangles.png`, a headless render (no
+  anti-aliasing; replace it with a real screenshot or the lunch-story GIF).
+- **examples/hello_triangles.rs:** a custom piece (five methods) with two striped triangles, Tri and Angle, on one card;
+  they say, think and ask. The first render put Tri's bubbles on top of Angle (characters too big to leave room);
+  fixed by composing like a comic panel (characters low, balloons above). Colours: linear light again, deep blue = 0.02, 0.10, 0.52.
+- **`Speaker::Spot(piece, Spot)`:** several characters on one card, each with its own tail. `Spot` stores fractions
+  in thousandths (stays Copy+Eq+Hash), `Spot::from_fractions` is `const`, and `(usize, Spot)` converts into a Speaker. Falls back
+  to the whole card when folded small. Spot speakers count as talkers for the cover penalty. +1 test.
+- **WebAssembly:** couldn't install the wasm target here (static.rust-lang.org blocked). By inspection, the core's only
+  browser blocker was `std::time::Instant` (it panics on wasm32-unknown-unknown) in bubble/gauge/chart. **Swapped to
+  `web-time`** (std on desktop). Still needed: a `paperpulp-web` host crate (winit web, async wgpu, canvas) and trunk.
+- **Notebook / book / teleprinter:** designed in DESIGN.md §9, not built. The user's definitions: notebook = one page,
+  spiral bound left or top; book = two-page spread. User asked whether left binding is Euro-centric: yes. Plan is
+  `Binding {Left, Right, Top}` + `ReadingDirection`; the real RTL gap is bidi text and shaping, not binding.
+- User: "the demo should be pretty short"; plaids would make the triangles "less twin". Rewrote the example around
+  `Plaid::draw_in_convex_polygons` (the same clipper that dresses the T-shirt): Tri wears a yellow Royal tartan, Angle a
+  blue gingham. 124 → 80 lines, the stripe maths gone, no timers (say/think/ask at start, react to the answer). The README
+  now shows the whole program verbatim, and it was compiled straight from the README text. Picture re-rendered.
+- 89 tests pass.
+
+## Session 19: Book, Notebook, page snapshots, a layout fix, and a cheaper quiet desk (2026-12-16)
+- User: book pages are text (or emoji; fonts are the app's choice), very flat paper, a fast cheap flip with one or
+  two in-between frames, books shelve with the title on the spine, and pages must "stay cheap after they are rendered".
+- **Canvas snapshots:** `Canvas::mark / capture_since / rollback / replay(map)` plus `canvas::capture()`. Only MeshCanvas
+  records; other canvases just draw. A snapshot carries no clip. `TextVar::version()` (bumped by `set`) lets readers
+  cache work on text.
+- **`pages.rs`:** `Binding {Left, Right, Top}`, `ReadingDirection {Ltr, Rtl}` (→ default binding), pagination (form feed
+  = new page; wraps with the canvas's own measure, so zoom counts), the `Pages` snapshot cache (key: text version,
+  page size, text-measure probe; keeps 8 pages), and the cheat turn (`FLIP_SECS` 0.10, a frame every `FLIP_FRAME` 0.035 s, about
+  2–3 in-between frames). `prepare` takes the text lazily, so an unchanged book never even copies its text.
+- **`Book`:** spread (Open), single page (Compact), spine with the title replayed rotated (Spine), cover dot (Pip).
+  Later half = forward, earlier half = back, mirrored for RTL. `page_var()`, `text_var()`/`with_text_var`, `with_cover`.
+- **`Notebook`:** one ruled page (blue rules, red margin on the binding side, text sitting on the rules), coil drawn over
+  the page every frame so turning pages slide under it. Away from the binding = forward. `with_binding`, `with_reading`.
+- Renders caught three things: (1) a squashed leaf had no visible edge → `leaf_edge` shade; (2) a spine given a big
+  rect drew as a giant cover → spines keep a spine's shape; (3) **a real layout bug (Shelf/1-D path):** pieces claimed
+  room to open by checking only their compact *width*, never height, so books that couldn't open in a short window
+  squeezed their neighbours to dots. Now a piece must fit across the strip to claim room, and when nothing can open,
+  pieces keep spine width and pack from the start. I had told the user shelving needed "no new layout code"; that was
+  wrong, and I told them so.
+- **Quiet desks got cheaper:** the bubble busyness scan over every triangle ran every frame even with no bubbles. Now
+  it's skipped while nobody talks, and a new bubble waits one frame for a fresh map. (The first attempt placed new
+  bubbles on a stale map; three placement tests failed, and the tests were right.) A still dense book went 1.7 → 0.3 ms per frame.
+- New example `paper_bench`. +7 tests (pagination, snapshot replay, turning, RTL, sleeping, notebook bindings,
+  re-pagination, shelf packing). 99 pass.
+- Not done: keyboard page turns (Desk only routes keys to pieces that want keyboard), notebook data entry (DESIGN §9
+  recommends ink strokes first, then fill-in blanks), teleprinter (reuses `pages`), font fallback and the image
+  primitive (both needed before "any font, any emoji" is true).
+
+## Session 20: the bookshelf, and two more layout fixes (2026-12-16)
+- `examples/bookshelf.rs`: six disappointing fairy tales (the user's "How Writing Began", about deer, a bear and the first
+  footprint-word, plus five of mine). Shelf layout: spines stand on the left; clicking a spine takes that book down.
+- Book and Notebook now return `Touch::UNFOLD` when tapped folded (the convention other pieces already followed).
+- **1-D layout, two more fixes found by rendering** (both make Shelf layouts better for every piece, not just books):
+  1. Spines were squeezed below spine width (into dots) because widths were scaled proportionally. Now every piece
+     gets `spine_main` first and only the rest is shared.
+  2. A piece promised room to open now gets at least its compact size before extras are shared (the Note card was
+     drawn as a 140 px-wide "T" spine). The nested-accordion test clicked at a fixed 25 % of the column height, which
+     only worked under the old split; it now clicks inside the first button's guaranteed slot.
+- User asked how a book shows focus, and suggested arrows move focus, Enter confirms, Space/Backspace turn pages.
+  Design proposed (not built): see the "Keyboard focus" open question in DESIGN.md §10. Waiting on the user's call.
+- Bookshelf now 8 books: + "Little Red: Rap Sheet" (user's idea; I pointed out theft/squatting/vandalism are Goldilocks's
+  crimes, so Red got her own petty charges) and Aesop's Fox rewritten as a 9-page, mildly tedious account of ancient Greek
+  winemaking (treading vat, pitch-lined pithos buried for cool, natural ferment, topped up against vinegar, racked
+  into amphorae in spring, mixed 2-3:1 with water by everyone but the fox). Revised on the user's prompt about
+  grape toxicity: I checked, and the canine toxin is tartaric acid, not malic (Cornell / ASPCA / Merck); wine and juice aren't linked to
+  poisoning. So the fox never eats a grape, the tartrates drop out as wine diamonds and stay in the jar, and he dies
+  at four (an ordinary fox age) of cirrhosis with excellent kidneys. Moral: patience gets you the grapes; water gets you the years.
+- 99 tests pass.
+
+## Session 21: the book grows up: shelf, keys, star menu, fixed paper (2026-12-16)
+- User: one book open at a time / start closed; wanted to enlarge a book and flip with the keyboard; then "a click that
+  asks close book, prior page, next page, size, SIZE might be enough", with "a yellow circled star".
+- **`Shelf`** (shared handle): books `.on_shelf(&shelf)` start as spines; taking one down puts the open one back.
+  New `Piece::wants_room()` hook (default true): the layout (both 1-D and column paths) won't open a piece that
+  says no, not even as the "at least one open" fallback.
+- **Fixed paper:** books paginate at `PAPER_SIZE` (250 × 324) and draw scaled to fit, so a bigger card means bigger
+  print and page numbers never change with window size. `Pages::set_scale` redraws snapshots when the scale changes
+  (crisp text), without repaginating.
+- **Keys** via the existing click-to-type routing (`wants_keyboard` while selected): Space/→/↓/PageDown forward,
+  Backspace/←/↑/PageUp back, Home/End (End lands on the last *spread*), Escape puts the book back. An accent ring shows
+  the selection; a click elsewhere or a shelf-mate coming down deselects it. New `Key::PageUp/PageDown` (desktop maps them).
+- **Star menu** (yellow disc, dark star, in the title strip): Close book / Prior page / Next page / SIZE↔size. SIZE =
+  `layout_weight` 2.5 through a spring, like an alarming gauge (later replaced by Text +/-, see below). Close without a shelf folds the book until it's clicked.
+  I advised against yellow discs on gauges: on an instrument, yellow means caution, so gauges keep the brass hub star.
+- Bookshelf example now uses a shared Shelf (all closed at start). +4 book tests, menu driven through the real radial.
+- Follow-up (user): SIZE/size replaced by **Text + / Text -**, this book's own print size (large-print edition:
+  re-paginates, keeps the reader at the same fraction of the text, `reflow_at`). Not wired to Ctrl+/-, on purpose: those zoom
+  the whole desk (every gauge label); Ctrl+/- still work and affect books too. Fox: "He left the crystal poison behind."
+  Moral now lists real waterborne illnesses (the user wrote typhus, which is louse/flea-borne, so typhoid; and Enterobacter, which
+  is mostly a hospital infection, so dropped).
+- Not done: Notebook doesn't have keys or the star menu yet (it shares pagination and snapshots, but turning and keys are per piece).
+- 102 tests pass.
+
+## Session 22: PieceId, keyboard focus, notebook parity, teleprinter (2026-12-16)
+- User: "go ahead with the notebook and teleprinter and piece ids that let the keyboard do work".
+- **`PieceId`** (desk.rs): `Desk::add` / `last_added` return it; `Speaker::Piece(PieceId)`, `Speaker::Spot(PieceId, Spot)`,
+  `From<PieceId>` and `From<(PieceId, Spot)>`; `From<usize>` for Speaker removed on purpose (the compiler found every
+  mix-up). `impl Index<PieceId> for Vec<Placement>` keeps `placements()[id]` working. Accordion/pocket APIs keep
+  usize (positions inside a container). Examples' `Cast` structs now hold PieceId.
+- **Focus** (desk.rs, piece.rs, radial.rs): `Piece::key(key, rect, fold)` (default none) for a focused, not-engaged
+  piece; `Desk::focus / set_focus`; a click focuses the piece hit (`Accordion::last_hit`), bare desk clears; unconsumed
+  Tab / arrows move focus (spatial: along + 2×sideways, `nearest_in_direction`), Escape clears; ring drawn outside the
+  focused rect. `piece::click_center` = "a key is a click in the middle": Button, CycleButton, ToggleSwitch,
+  RockerSwitch, RadialTrigger, WatchFace use it for Space/Enter; TextInput engages on Enter; DialGauge opens its hub
+  menu on Space/Enter. Radial wheel: arrows/Tab walk petals, Enter/Space pick. Test: acknowledge an alarm with
+  Enter, →, Enter.
+- **`pages::Reader`**: the shared reading state (page, flip, engaged, print size + reflow, star menu, count, two_up)
+  with `Leaf` actions applied in one place and two key maps (`focus_key`, `engaged_key`). Book refactored onto it
+  (all its tests unchanged and passing); Notebook rebuilt on it: fixed paper `PAD_SIZE` scaled to fit, yellow star
+  (Close notebook / Prior / Next / Text + / Text -), keys, engage ring, Close folds it until clicked/Entered.
+  Book's Escape now *lets go* (stays open); Close in the star menu puts it away.
+- **`Teleprinter`** + `PrinterHandle` (widgets/teleprinter.rs): Arc<Mutex> roll, `impl fmt::Write` (so `writeln!`),
+  wakes the desk via `with_waker(desk.waker())`; 80 columns of fixed paper (wrap = char count), greenbar bands of 3 and
+  tractor holes placed by absolute row; per-row snapshots (`KEEP_ROWS` 160); live feed slides in (`FEED_RATE` 14),
+  hold on scroll back with "+n new", End/Live goes live; star menu Tear off / Live / Text + / Text -; capacity 4000
+  rows. Example `plant_log` (worker thread + pump switch). +5 tests.
+- 113 tests pass. Not done: Shift+Tab (host doesn't report Shift with keys), focus inside pockets and nested
+  accordions, ScrubNumber keys (it'd need engage: arrows would change the value), bubbles from the keyboard.
+
+## Session 23: first Raspberry Pi run (2026-12-16)
+- User on a Pi 5, fresh Raspberry Pi OS Trixie, Wayland (labwc), mesa-vulkan-drivers. `bookshelf` panicked in
+  `request_device`: `CoreLimitsExceeded(max_inter_stage_shader_variables: requested 16, allowed 15)`.
+- Cause: `DeviceDescriptor::default()` asks for wgpu's desktop default limits. The Pi's V3D Vulkan driver offers 15.
+- Fix (paperpulp-desktop): `required_limits = Limits::downlevel_defaults().using_resolution(adapter.limits())`, which is
+  the conservative set (wgpu-types 30.0.2 source confirms downlevel = 15) plus the adapter's own texture dimensions so
+  big windows still fit. The panic message now names the adapter, backend and device type.
+- **Confirmed on the Pi 5 (8 GB):** `bookshelf` runs; "resize is speedy... seems to fly on the pi5". Clean release
+  build (after `cargo clean`) took 2 min 59 s. Display: **2560 × 1440** (3.7 Mpx; at 4× MSAA about 15 M samples a frame). Run cargo as the normal user (Wayland socket, per-user rustup;
+  `/dev/dri` via the video/render groups), never with sudo.
+- **All examples open at once, 2560 × 1440: CPU ~30 %, GPU 99 %.** Two host bugs that stacked:
+  1. No frame-rate cap: mailbox presentation doesn't wait for vsync, so anything animating (`next_frame_in` 0) drew as
+     fast as the GPU could, frames the display then dropped.
+  2. `hook_interval` defaulted to 0, so any app with an `on_frame` hook drew continuously even when nothing moved
+     (instrument_bench, plant_log, scrunch_bench, hello_triangles; only bookshelf, with no hook, slept).
+  Fix (paperpulp-desktop): frames never closer than one monitor refresh (`refresh_rate_millihertz`, 60 Hz fallback)
+  or `with_max_fps` / `PAPERPULP_MAX_FPS`; input waits for the next slot only while animating (instant after idle);
+  hook default 0.1 s. Not verifiable here (no display); `tools/pi_check.sh` now also runs a 30 fps cap. Re-measured by the user:
+  all examples open, GPU 99 → 80 %, CPU 30 → 17 %, Pi 52 °C and falling; compile peaks 58 °C. Then the teleprinter
+  feed slide was paced at `FLIP_FRAME` (~28 fps) instead of 0 (it ran near-continuously at 2 lines/s).
+- README now has an "On a Raspberry Pi" section (user: "the pi install is pretty easy really"): Trixie, raspi-config
+  Advanced → Wayland → W2, mesa-vulkan-drivers + vulkan-tools, rustup as the normal user. The user couldn't get it going on
+  the release before Trixie; recorded as "didn't work for us", no guessed cause.
+- Still to measure on the Pi: `instrument_bench` frame rate and CPU (htop) at MSAA 4 versus `PAPERPULP_MSAA=1`; `plant_log`
+  idle CPU while lines arrive.
+
+## Session 24: sleepy pieces and wake-on-change (2026-12-17)
+- Found while listing what's left: `Piece::next_frame_in` defaulted to 0.0, and only Book/Notebook/Teleprinter/
+  RotaryChart/RadialTrigger overrode it, so any window with a button, switch, gauge, label or custom piece redrew at the
+  frame cap forever. That was most of the Pi's remaining 80 % GPU. User: "go ahead with sleepy pieces and wake & change
+  gauges. We should avoid async await as best we can". (None used.)
+- **Default flipped to INFINITY** (doc comment explains 0 / timed / `BREATH_FRAME` / INFINITY). Per piece:
+  Button flash; CycleButton smooth+flash, plus `BREATH_FRAME` while an "on" glyph wiggles; Toggle throw, Rocker tilt,
+  Led glow; Dial detent (`Detent::is_settled` added); KeyDeck caps; Loom sett_flash; Polygon springs; Slider visual;
+  TShirt / TextInput cursor-blink edges (0.5 − blink % 0.5) + flashes (`Impulse::is_settled` added); WatchFace 0.1 s
+  while running (ticks with `Var::set_quiet` so its own clock doesn't count as a change); DialGauge: springs, else
+  alarm flash edges, ghost-trail ticks until the trail matches the needle, trend ticks until "steady". Label, Lanes,
+  Wheel, ScrubNumber, Oscilloscope, XyPlotter: still (data wakes them).
+- **Wake on change** (var.rs): thread-local `changes()` counter; `Var::set`/`update` bump only on a real change
+  (**`Var<T>` now requires `T: PartialEq`**, as does `BoundPiece::Value`); `TextVar::set` (on change), `PulseVar::trigger`,
+  `ScopeVar::push/set_samples`, `PlotVar::push/set` bump; Scope/Plot gained `with_waker` for other threads. Desk keeps
+  `seen_changes` (set at the end of `frame`) and returns 0 from `next_frame_in` when the counter moved.
+- **Breathing per leaf:** `Accordion::awake` / `set_awake` (Desk::set_focused sets main and pocket contents); a leaf's
+  `BREATH_FRAME` is dropped when unfocused, before taking the minimum, so a breathing glyph can't hide a gauge's flash edge.
+- **Desktop:** the hook runs between frames when due (`last_hook`), without drawing; a frame follows only if the
+  desk now wants one. In frames, the hook's dt is time since its last run. WaitUntil also covers the next hook poll.
+- +7 tests (`sleep_tests` in desk.rs). 120 pass. **Desktop loop not runnable here**: the Pi re-measure is the real test.
+  Expect: still windows (bookshelf, paper_bench, hello_triangles, plant_log between lines) ≈ 0 GPU; instrument_bench
+  unchanged (animated by design).
+
+## Session 25: the keyboard reaches everything; fonts fall back and come in colour (2026-12-17)
+- User: "lets do the keyboard gaps and ?any font? support". Mid-session: "we do have a bitmap to triangle function in
+  tinsel, for the custom sign or plaque that can be planted" (`tinsel::pulp::plaque`), which became the bitmap-emoji
+  path instead of the "needs an image primitive" line I had planned to draw.
+- **Focus targets** (desk.rs `FocusAt`): Main(path) / PocketTab / InPocket(path) / Bubble. Built on
+  `Accordion::focusables / key_at / hit_path`, `Piece::as_accordion(_mut)` (Accordion returns itself),
+  `BubbleLayer::focusables / activate`, `Bubble::same`. The ring is now drawn after pockets and bubbles, from the
+  same `focusables()` list Tab walks, so ring and navigation can't disagree. Clicks set the focus on pocket tabs and
+  inside pockets too. Radial requests are collected from main, bubbles and pocket contents after a focus key.
+- **Shift+Tab:** `Key::BackTab` (desktop maps Tab + Shift; radial walks backwards with it).
+- **Value keys:** `piece::ValueKeys` + `Nudge`, used by ScrubNumber (step_val, snapped to the grid), Slider (0.01,
+  page 0.1) and Dial (one detent). Engaged ring drawn by `ValueKeys::draw`. Engaged pieces inside an open pocket now
+  get keys (desk asked only `main` before), and a press out on the desk lets go of them.
+- **Fonts:** `TextEngine::add_fallback_bytes / add_fallback_file / clear_fallbacks`; `GlyphMesh.colors`;
+  `layout_run` returns `PlacedGlyph`; MeshCanvas uses per-vertex colours (text alpha still fades them).
+  New `stained_glass.rs`: COLR painter (`Glazier`) with transforms, linear / radial / sweep ramps (math in roadmaps),
+  and the PNG mosaic (`MOSAIC_CELLS` 32). New default feature `bitmap-emoji` (makes `png` a normal dependency;
+  `--no-default-features` builds without it). Desktop: `SYSTEM_FALLBACK_FONTS`, `add_system_fallback_fonts`,
+  `DesktopApp::with_system_fonts()` (opt-in; ~30 MB read here). Atkinson has no arrows (nor ✓ ★ ● ■):
+  scrunch_bench's "Radial spoke → Weave" popup showed "?"; now it says "->". User: emoji supported, but the demos
+  don't showcase them and stay in Atkinson, so no demo calls `with_system_fonts`. Keep demo text inside Atkinson.
+- Open thought (user, unresolved): should the *end user* be able to pick a font, or is that the developer's job?
+- Test font: `tools/make_colr_test_font.py` → `crates/paperpulp-core/tests/fixtures/colr_test.ttf` (1 KB; v0 layers
+  with an ink layer, a v1 linear gradient, a plain glyph). Renders checked by eye: `PAPERPULP_SAVE_RENDERS=1 cargo test
+  text::tests` writes `paperpulp_colr_text.png` and `paperpulp_emoji_text.png` to the temp dir.
+- My mistakes this session: a Python patch assumed a doc comment that an earlier edit had split (fixed the comment
+  order); a test counted a nested column as a Tab stop (it isn't: a column is a way in); a bubble test used a lone
+  piece that filled the desk, leaving the bubble nowhere legal to stand (rules working; the test was wrong).
+- +11 tests (6 focus/keys, 3 stained_glass, 5 text, 1 desktop, minus overlap), **135 pass**.
+
+## Session 25b: an in-tray for lecturner (2026-12-17)
+- User's real use: lecturner (github.com/cancellogic/lecturner: PDF → narrated MP3 via Crane/Qwen3-TTS, a blocking
+  CLI) "just less precision path typing". Asked for "a drop file path here box".
+- Core: `Piece::accepts_files / drop_files / files_hovering`; `Accordion::accepts_files_at / drop_files_at /
+  files_hovering` (a folded column holding a tray takes the drop and opens); `Desk::drop_files(paths, at) -> bool`
+  (pointer → focus → first, by `focusables`; the taker gets the focus) and `Desk::files_hovering`. `ListVar<T>` in
+  var.rs (exported). `widgets/in_tray.rs`: `InTray` with `accept`, `multiple`, `folders`, `with_hint`, `files()`;
+  slips with middle-cut names and ×; Delete/Backspace removes newest; glow spring during a drag; refusal shake + note.
+- Desktop: HoveredFile / HoveredFileCancelled / DroppedFile handled; `at` only if the cursor moved during the drag;
+  `with_x11()` / `PAPERPULP_X11=1` (winit 0.30.13's Wayland backend has no DnD: checked in its source).
+- Example `read_aloud`: tray + "Rip only" switch + button + teleprinter; spawns `$LECTURNER` (default `lecturner`)
+  in `$LECTURNER_DIR`, three plain threads (stdout, stderr, wait), a busy flag. Uses `with_system_fonts` because
+  lecturner prints ✓ ✗ ✎ (not an emoji showcase; the user wants demos in Atkinson otherwise).
+- +5 tests (in_tray), 140 pass. **Not run with real drags or a real lecturner** (no display, no GPU here).
+
+## Session 25c: cargo_cult (2026-12-17)
+- User: "for the hell of it, lets make a interface for cargo... everyone that can compile the demos actually has
+  cargo. --release. less typing. prepend with text for profiling options." (lecturner has few users; cargo has all.)
+- `examples/cargo_cult.rs`: project InTray (folders / Cargo.toml; default = current dir), Check / Build / Test /
+  Clippy / Run / Doc / Stop, Release toggle, Run-target CycleButton filled from `cargo metadata` (JSON scanned, not
+  parsed: no serde), busy LED, Prefix (`NAME=value` words → env, rest wraps cargo: `perf stat`, `/usr/bin/time -v`;
+  split on spaces, no shell), Program arguments (after `--` for run/test). Threads: stdout, stderr, a watcher polling
+  `try_wait` every 100 ms so Stop can `kill`; prints wall time. Uses `$CARGO` (set by `cargo run`).
+- Core: `CycleButton::with_labels(ListVar<String>)`: states follow a list that changes at run time.
+- Layout lesson: `LayoutStyle::Stack` with six items lays them in one squeezed row; a vertical `Accordion` of
+  controls beside the printer (Shelf) reads well. Checked by headless render. Atkinson draws `--` so tight it reads as
+  a dash: labels say "Release build" / "Program arguments" instead.
+- 3 example tests (`cargo test -p paperpulp-desktop --examples`; one runs real `cargo metadata` here).
+
+## Session 25d: copy the last run (2026-12-17)
+- User: "copy last output is potentially a huge time saver... you find out you should have piped after you ran a
+  compile, not before." The printer had no copy and PaperPulp no clipboard at all.
+- Core `clipboard.rs`: `copy(text) -> CopyTicket`, a per-thread outbox; `Desk::set_clipboard(sink)`; the desk
+  delivers at the end of `frame()` (after recording `seen_changes`, so the outcome earns a frame); no sink or a
+  refusal → temp file (`Copied::File`). `ticket.outcome()`.
+- Teleprinter: rows are `Row { text, kind: Start | More | Mark }` so copies rejoin wrapped lines; `handle.mark()`,
+  `copy_last_run()`, `copy_all()` (any thread); star menu Copy run / Copy all (`glyph::copy`, 2 or 4 lines);
+  title-strip stamp ("Copied 4 lines", "Saved to a file" + the path printed on the paper) that times out and lets
+  the printer sleep again. Marks: dashed carbon-blue tear-line with the label set in.
+- Desktop: `arboard` 3.7, optional, default feature `clipboard`, `default-features = false` (no `image`) plus
+  `wayland-data-control`. Opened lazily, kept for the app's life.
+- cargo_cult: each job is a mark; a failure (not a Stop) asks "That one failed. Copy its output?" from the printer; a
+  new job dismisses an unanswered ask. read_aloud marks its runs too.
+- **Unverified:** a real clipboard (no display here), particularly Wayland/labwc's data-control support on the Pi.
+  If it fails there, `PAPERPULP_X11=1` gives the X11 clipboard; failing both, the temp-file path still works.
+- +5 tests (2 clipboard, 3 teleprinter): 144 core.
+
+## Session 25e: Save txt (2026-12-17)
+- User: "lets add 'save txt' to the line printer... useful generally". Star menu "Save txt" (glyph::save), handle
+  `save_txt()` (any thread; Roll's request is now `Ask::{Copy(what), Save}`), `with_save_dir`. Saves Copy-all text
+  as `<file-safe title>-YYYY-MM-DD-HHMMSS.txt`, UTC from a hand-rolled civil-date (Hinnant) since there's no chrono;
+  `-2`, `-3`... instead of overwriting; prints "(saved N lines to PATH)" on the paper.
+- My mistakes: two wrong test expectations (mental-math timestamp; `-2.txt` sorts before `.txt`). Code was right.
+- 146 core tests.
+
+## Session 25f: a designer's pass on cargo_cult (2026-12-17)
+- User: "turn a graphic designer eye to the cargo example... a little rough in terms of colors... quite like the
+  actual output of cargo". Rendered first (example now builds its desk in `panel()`; `render_for_a_look` test, needs
+  `PAPERPULP_SAVE_RENDERS=1`; desktop dev-dependency enables core's `testkit-png`).
+- Critique: hierarchy upside down (optional plaid text fields loudest, output half-width, empty tray a fifth of the
+  height); seven hues with no meaning; seven identical buttons (Stop = Run); "LIVE" meaning two things.
+- Result: a two-row control band over a full-width printer (110 columns). One accent: amber Run. Stop grey when idle,
+  red while a job runs (replaces the Busy LED). Fields without plaid or mode tags. Run targets by bare name, binaries
+  "(bin)". Tray hint names the current folder.
+- Library, all general: `Accordion::set_share` / `add_with_share` / `Desk::set_share` (an app's say in spare room,
+  separate from `layout_weight` urgency; 0.1..10); `TextInput::with_mode_tag(false)`; a compact TextInput keeps its
+  title above a typing well, with caret and scroll (it showed only the placeholder before); a coloured Button's glyph
+  takes its colour (themed copy with `ink` = colour).
+- Lesson: the layout has no maximum size, so a fixed-height column must give its spare room to *something*; for
+  wide output, controls-over-output beats controls-beside-output.
+- 147 core tests (+1 share).
+
+## Session 25g: first push to GitHub (2026-12-17)
+- github.com/cancellogic/paperpulp exists with one commit (LICENSE "Dustan D", 2-line README, .gitattributes).
+- Fixed before pushing: `.gitignore` had `*.png` (would have dropped docs/images/hello_triangles.png, the README's
+  picture) and `Cargo.lock` (apps and examples should commit it: reproducible Pi builds); now just `/target`. LICENSE
+  holder aligned to the repo's. `repository` in Cargo.toml.
+- Not done (user's call): `cargo fmt` reports ~900 diffs at default width (~370 with max_width 120 + "Max").
+
+## Pre-publish checklist (before GitHub / crates.io)
+- [ ] **Run the bench on a real display.** The desktop event-loop changes (sleep until due, focus handling) and all
+      the gauge/chart visuals were only checked headlessly. Check responsiveness, focus loss, the 2 Hz flash, and resizing.
+- [x] **LICENSE file** (MIT), holder "Dustan D" to match the GitHub repo's own LICENSE.
+- [x] **Bundled fonts:** OFL.txt added (verified from upstream). Was: `AtkinsonHyperlegibleNext.ttf` / `AtkinsonHyperlegibleMono.ttf`. I believe these are under the
+      SIL Open Font License, which requires shipping the OFL text with them. Verify, and add `assets/fonts/OFL.txt`.
+- [x] **README.md** written; `repository` set. Still to add: `readme`, `keywords`, `categories` in Cargo.toml.
+- [ ] **Path dependencies need versions to publish:** `paperpulp-core = { path = "../paperpulp-core", version = "0.1.0" }`
+      (same for `paperpulp-wgpu`). Publish order: core → wgpu → desktop.
+- [ ] **Examples live outside the crate directory** (`../../examples/*.rs` in paperpulp-desktop). `cargo package` only
+      includes files under the crate root. Check with `cargo publish --dry-run -p paperpulp-desktop`.
+- [ ] `cargo search paperpulp` to confirm the names are free.
+- [ ] **Breaking changes this session, for a CHANGELOG:** `Desk::focus()` is `None` while the focus is on a pocket or
+      a bubble (it's a place now); `TextEngine::layout_run` returns `PlacedGlyph` (crate-private); new default feature
+      `bitmap-emoji` pulls in `png`. Earlier: `Piece::next_frame_in` now defaults to still (INFINITY); `Var<T>` and `BoundPiece::Value` require `PartialEq`; `Desk::add` returns `PieceId`; `Desk::popup` returns `PopupHandle`; `DialGauge` takes engineering units; `GaugeZone`/`with_zone`
+      removed; `RotaryChart::new` takes `ChartVar` (not `ScopeVar`); the radial launch moved from private mailboxes to
+      `Piece::take_radial_request`; `Desk::add_pocket` returns `PocketId`. New trait hooks: `next_frame_in`,
+      `take_radial_request`, `layout_weight`, `stack_kind`. New: bubbles (`say`/`think`/`voice`, `Speaker`, `Answer`).
+
+## Confessions / not verified
+- **Nothing from sessions 24–25 has been run on a real display.** Headless tests and renders only. On the Pi please
+  check: still windows idle near 0 % GPU; Tab / Shift+Tab around scrunch_bench (pockets, bubbles in the Help tour);
+  in instrument_bench, Enter on the "Freq" number then arrows; and whether Raspberry Pi OS ships
+  `fonts-noto-color-emoji` (if not: `sudo apt install fonts-noto-color-emoji`).
+- Sweep gradients ignore a transform's rotation; radial gradients under a skew are approximate. No COLRv1 font was
+  tested beyond the fixture (Noto Color Emoji here is the CBDT build).
+- The mosaic is fixed at 32 cells whatever the drawn size: a 200 px emoji will look tiled.
+
+## Next steps (suggested order)
+0. On the Pi: `PAPERPULP_X11=1 LECTURNER=... LECTURNER_DIR=... cargo run --release --example read_aloud`, drag a
+   PDF from the file manager. Check the glow, the drop, and that lecturner's output streams.
+1. Pi re-measure after sessions 24–25 (idle GPU, keyboard walk, fallback fonts' startup time and memory).
+2. A textured-quad primitive, designed on purpose (photos, big emoji, the plant sign) — or decide the mosaic is enough.
+3. Chart `.with_range(lo, hi)`; hour labels on chart paper (wall-clock offset, RTC-less Pis).
+4. Pre-publish checklist above.
+
+## Orientation
+- The chart's math lives in the roadmap comment at the top of `chart.rs`; `paper_angle()` is the invariant.
+  If anything about the chart ever looks wrong again, check whether both ink and grid still call it.
+- `PEN_ANGLE` is a constant; the solenoid layout assumes 3 o'clock.
+- Larger context: `paperpulp-core` is already the standalone GUI extracted from tinsel's `pulp`
+  (deps: lyon, ttf-parser, bytemuck). Still open: auditing whether any tinsel assumptions leak into core.
