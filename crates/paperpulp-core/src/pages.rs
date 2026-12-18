@@ -147,6 +147,12 @@ impl Pages {
         self.pages.len().max(1)
     }
 
+    /// Plain text of one paginated page (lines joined with newlines).
+    pub fn page_text(&self, idx: usize) -> String {
+        self.pages.get(idx).map(|lines| lines.join("
+")).unwrap_or_default()
+    }
+
     /// Draw page `idx` (blank paper past the end) whose top-left corner is `corner`, through `map` (identity for a
     /// still page, a squash while turning). `paint` draws the page with its top-left at the given rect's corner.
     pub fn draw(
@@ -299,6 +305,9 @@ pub(crate) enum Leaf {
     Close,
     Bigger,
     Smaller,
+    CopyPage,
+    CopyAll,
+    Save,
 }
 
 pub(crate) const CMD_CLOSE: &str = "pages.close";
@@ -306,6 +315,9 @@ pub(crate) const CMD_PRIOR: &str = "pages.prior";
 pub(crate) const CMD_NEXT: &str = "pages.next";
 pub(crate) const CMD_BIGGER: &str = "pages.text_bigger";
 pub(crate) const CMD_SMALLER: &str = "pages.text_smaller";
+pub(crate) const CMD_COPY_PAGE: &str = "pages.copy_page";
+pub(crate) const CMD_COPY_ALL: &str = "pages.copy_all";
+pub(crate) const CMD_SAVE: &str = "pages.save";
 /// Each Text +/- step, and the print range.
 const PRINT_STEP: f32 = 1.15;
 const PRINT_RANGE: (f32, f32) = (0.7, 2.3);
@@ -327,6 +339,10 @@ pub(crate) struct Reader {
     pub flip_two_up: bool,
     pub menu: crate::radial::RadialVar,
     pub menu_request: Option<crate::radial::RadialRequest>,
+    copy_ticket: Option<(crate::clipboard::CopyTicket, &'static str)>,
+    pub stamp: Option<(String, f32)>,
+    pub save_sheet: Option<crate::save_sheet::SaveSheet>,
+    pub save_dir: Option<std::path::PathBuf>,
     pub count: std::cell::Cell<usize>,
     pub two_up: std::cell::Cell<bool>,
 }
@@ -342,6 +358,10 @@ impl Default for Reader {
             flip_two_up: false,
             menu: crate::radial::RadialVar::new(),
             menu_request: None,
+            copy_ticket: None,
+            stamp: None,
+            save_sheet: None,
+            save_dir: None,
             count: std::cell::Cell::new(1),
             two_up: std::cell::Cell::new(false),
         }
@@ -407,6 +427,7 @@ impl Reader {
                     self.flip = None;
                 }
             }
+            Leaf::CopyPage | Leaf::CopyAll | Leaf::Save => {}
         }
         false
     }
@@ -445,6 +466,9 @@ impl Reader {
             RadialNode::leaf("Next page", CMD_NEXT).with_glyph(glyph::page_turn),
             RadialNode::leaf("Text +", CMD_BIGGER).with_glyph(glyph::zoom).with_glyph_state(0),
             RadialNode::leaf("Text -", CMD_SMALLER).with_glyph(glyph::zoom).with_glyph_state(1),
+            RadialNode::leaf("Copy page", CMD_COPY_PAGE).with_glyph(glyph::copy),
+            RadialNode::leaf("Copy all", CMD_COPY_ALL).with_glyph(glyph::copy).with_glyph_state(1),
+            RadialNode::leaf("Save .txt", CMD_SAVE).with_glyph(glyph::save),
         ];
         self.menu_request =
             Some(crate::radial::RadialRequest { anchor: at, title: title.to_string(), nodes, target: self.menu.clone() });
@@ -460,6 +484,9 @@ impl Reader {
                 CMD_NEXT => Leaf::Forward,
                 CMD_BIGGER => Leaf::Bigger,
                 CMD_SMALLER => Leaf::Smaller,
+                CMD_COPY_PAGE => Leaf::CopyPage,
+                CMD_COPY_ALL => Leaf::CopyAll,
+                CMD_SAVE => Leaf::Save,
                 _ => continue,
             });
         }
@@ -476,12 +503,105 @@ impl Reader {
         }
     }
 
+    /// Open the shared inline filename prompt to save this book/notebook as a UTF-8 `.txt` file.
+    pub fn open_save(&mut self, title: &str) {
+        let dir = crate::save_sheet::base_save_dir(self.save_dir.as_deref());
+        let name = crate::save_sheet::default_filename(title, "txt", &dir);
+        self.save_sheet = Some(crate::save_sheet::SaveSheet::new(
+            format!("Save {title} (.txt)"),
+            "txt",
+            name,
+        ));
+    }
+
+    /// Route input to the active inline save prompt, if open.
+    pub fn handle_save_input(
+        &mut self,
+        ev: &crate::piece::Event,
+        rect: Rect,
+        title: &str,
+        text: &str,
+    ) -> Option<crate::piece::Touch> {
+        let sheet = self.save_sheet.as_mut()?;
+        match sheet.input(ev, rect) {
+            crate::save_sheet::SheetAction::Stay(t) => Some(t),
+            crate::save_sheet::SheetAction::Cancel(_) => {
+                self.save_sheet = None;
+                Some(crate::piece::Touch::CHANGED)
+            }
+            crate::save_sheet::SheetAction::Commit(raw) => {
+                let path = crate::save_sheet::resolve_save_path(
+                    &raw,
+                    title,
+                    "txt",
+                    self.save_dir.as_deref(),
+                );
+                self.save_sheet = None;
+                self.stamp = Some(match crate::save_sheet::write_str_with_parents(&path, text) {
+                    Ok(()) => {
+                        let shown = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("saved");
+                        (format!("Saved {shown}"), 3.5)
+                    }
+                    Err(e) => (format!("Save failed: {e}"), 4.5),
+                });
+                Some(crate::piece::Touch::CHANGED)
+            }
+        }
+    }
+
+    pub fn draw_save(&self, c: &mut dyn Canvas, rect: Rect, theme: &crate::piece::Theme) {
+        if let Some(sheet) = &self.save_sheet {
+            sheet.draw(c, rect, theme);
+        }
+    }
+
+    /// Copy `text` to the desk's clipboard (falling back to a temp file) and show `label` in the title strip.
+    pub fn start_copy(&mut self, text: String, label: &'static str) {
+        if text.trim().is_empty() {
+            self.stamp = Some(("Nothing to copy".into(), 2.5));
+            return;
+        }
+        self.copy_ticket = Some((crate::clipboard::copy(text), label));
+    }
+
     pub fn step(&mut self, dt: f32) {
         Flip::step(&mut self.flip, dt);
+        if let Some(sheet) = &mut self.save_sheet {
+            sheet.step(dt);
+        }
+        if let Some((ticket, label)) = &self.copy_ticket {
+            if let Some(outcome) = ticket.outcome() {
+                self.stamp = Some(match outcome {
+                    crate::clipboard::Copied::Clipboard => (format!("Copied {label}"), 3.0),
+                    crate::clipboard::Copied::File(_) => ("Saved copy to file".into(), 4.5),
+                    crate::clipboard::Copied::Failed(e) => (format!("Copy failed: {e}"), 5.0),
+                });
+                self.copy_ticket = None;
+            }
+        }
+        if let Some((_, ttl)) = &mut self.stamp {
+            *ttl -= dt;
+            if *ttl <= 0.0 {
+                self.stamp = None;
+            }
+        }
     }
 
     pub fn next_frame_in(&self) -> f32 {
-        if self.flip.is_some() { FLIP_FRAME } else { f32::INFINITY }
+        let mut due = if self.flip.is_some() { FLIP_FRAME } else { f32::INFINITY };
+        if self.copy_ticket.is_some() {
+            due = 0.0;
+        }
+        if self.save_sheet.is_some() {
+            due = due.min(0.5);
+        }
+        if let Some((_, ttl)) = &self.stamp {
+            due = due.min(ttl.clamp(0.05, 0.5));
+        }
+        due
     }
 }
 

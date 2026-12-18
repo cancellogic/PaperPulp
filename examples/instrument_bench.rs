@@ -27,13 +27,7 @@
 use std::f32::consts::TAU;
 use std::time::Instant;
 
-use paperpulp_core::{
-    PieceId,
-    glyph, Answer, Bubble, Button, GaugeWatch, PopupHandle, ChartVar, CycleButton, Desk, DialGauge, Edge, Livery, TrendPer, LayoutStyle, LedColor, LedLight, Oscilloscope,
-    PlotVar, Pocket, Popup, PulseVar, Speaker, RockerSwitch, RotaryChart, ScopeVar, ScrubNumber, ToggleSwitch, Var,
-    WatchFace, XyPlotter,
-};
-use paperpulp_desktop::DesktopApp;
+use paperpulp_desktop::prelude::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut desk = Desk::new().with_layout(LayoutStyle::Stack);

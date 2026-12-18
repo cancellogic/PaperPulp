@@ -217,7 +217,7 @@ impl TextEngine {
         role: FontRole,
         path: impl AsRef<std::path::Path>,
     ) -> Result<(), String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("failed reading font: {e}"))?;
+        let bytes = read_bounded_font(path.as_ref())?;
         self.set_font_bytes(role, bytes)
     }
 
@@ -234,7 +234,7 @@ impl TextEngine {
 
     /// `add_fallback_bytes` from a file on disk (e.g. `/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf`).
     pub fn add_fallback_file(&mut self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("failed reading font: {e}"))?;
+        let bytes = read_bounded_font(path.as_ref())?;
         self.add_fallback_bytes(bytes)
     }
 
@@ -479,4 +479,20 @@ mod tests {
             let _ = Framebuffer::rasterize(&list, 720, 180).save_png(std::env::temp_dir().join("paperpulp_emoji_text.png"));
         }
     }
+}
+
+/// Maximum size accepted when loading a font file from disk (64 MiB).
+const MAX_FONT_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_bounded_font(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| format!("failed reading font: {e}"))?;
+    let mut buf = Vec::new();
+    f.take(MAX_FONT_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed reading font: {e}"))?;
+    if buf.len() as u64 > MAX_FONT_BYTES {
+        return Err("font file exceeds 64 MiB safety limit".into());
+    }
+    Ok(buf)
 }

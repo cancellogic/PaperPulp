@@ -4,6 +4,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use paperpulp_core::{Desk, Event, Key, Vec2};
+
+/// Everything needed to build and open a PaperPulp desktop app in one import:
+/// `use paperpulp_desktop::prelude::*;`
+pub mod prelude {
+    pub use paperpulp_core::prelude::*;
+    pub use crate::{show, DesktopApp};
+}
+
+/// Open a native PaperPulp desktop window showing `desk` in a single line.
+pub fn show(title: impl Into<String>, desk: Desk) {
+    let _ = DesktopApp::new(title, desk).run();
+}
 use paperpulp_wgpu::OverlayRenderer;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;

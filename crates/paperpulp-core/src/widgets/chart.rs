@@ -42,20 +42,183 @@
 //! *Redraw pacing.* The rim moves `r·2π/T` px/s. The piece asks for its next frame when the rim
 //! will have moved half a pixel, clamped to at most one second so fresh readings still show.
 
+use std::cell::Cell;
 use std::f32::consts::{PI, TAU};
+use std::fmt::Write as _;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
 use web_time::Instant;
 
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, MeshCanvas};
 use crate::geom::{Rect, Vec2};
+use crate::glyph;
 use crate::motion::Spring;
 use lyon::math::point;
 use lyon::path::Path;
 use lyon::tessellation::FillRule;
 use crate::oklch::Lch;
-use crate::piece::{Event, Fold, Piece, Theme, Touch};
-use crate::text::{Align, FontRole};
+use crate::pages::menu_star;
+use crate::piece::{Event, Fold, Key, Piece, Theme, Touch};
+use crate::radial::{RadialNode, RadialRequest, RadialVar};
+use crate::testkit::Framebuffer;
+use crate::text::{Align, FontRole, TextEngine};
 use crate::var::Var;
+
+const CMD_SAVE_VALUES: &str = "chart.save.values";
+const CMD_SAVE_CHART: &str = "chart.save.chart";
+const CMD_TOGGLE_VIEW: &str = "chart.toggle.view";
+const CMD_TOGGLE_LIFE: &str = "chart.toggle.life";
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum SaveKind {
+    Values,
+    Chart,
+}
+
+impl SaveKind {
+    fn ext(self) -> &'static str {
+        match self {
+            Self::Values => "csv",
+            Self::Chart => "png",
+        }
+    }
+
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Values => "Save values (.csv)",
+            Self::Chart => "Save chart (.png)",
+        }
+    }
+}
+
+/// Frozen chart data captured at the moment the user picks Save from the radial menu.
+struct SaveSnapshot {
+    frame: ChartFrame,
+    selection: Option<Selection>,
+    traces: Vec<InkTrace>,
+}
+
+/// Inline filename prompt shown right on the chart card after picking Values or Chart.
+struct SavePrompt {
+    kind: SaveKind,
+    filename: String,
+    cursor: usize,
+    caret_clock: f32,
+    snapshot: SaveSnapshot,
+}
+
+impl SavePrompt {
+    fn new(kind: SaveKind, filename: String, snapshot: SaveSnapshot) -> Self {
+        let cursor = filename.chars().count();
+        Self { kind, filename, cursor, caret_clock: 0.0, snapshot }
+    }
+
+    fn byte_index(&self, char_idx: usize) -> usize {
+        self.filename
+            .char_indices()
+            .nth(char_idx)
+            .map(|(b, _)| b)
+            .unwrap_or(self.filename.len())
+    }
+
+    fn insert_char(&mut self, ch: char) {
+        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+            return;
+        }
+        let b = self.byte_index(self.cursor);
+        self.filename.insert(b, ch);
+        self.cursor += 1;
+        self.caret_clock = 0.0;
+    }
+
+    fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let end = self.byte_index(self.cursor);
+        let start = self.byte_index(self.cursor - 1);
+        self.filename.replace_range(start..end, "");
+        self.cursor -= 1;
+        self.caret_clock = 0.0;
+    }
+
+    fn delete(&mut self) {
+        let len = self.filename.chars().count();
+        if self.cursor >= len {
+            return;
+        }
+        let start = self.byte_index(self.cursor);
+        let end = self.byte_index(self.cursor + 1);
+        self.filename.replace_range(start..end, "");
+        self.caret_clock = 0.0;
+    }
+
+    fn clear(&mut self) {
+        self.filename.clear();
+        self.cursor = 0;
+        self.caret_clock = 0.0;
+    }
+}
+
+struct PromptGeom {
+    panel: Rect,
+    input: Rect,
+    clear: Rect,
+    save_btn: Rect,
+    cancel_btn: Rect,
+}
+
+fn prompt_geom(rect: Rect) -> PromptGeom {
+    let pad = 7.0;
+    let top = 24.0_f32.min(rect.h * 0.25);
+    let panel = Rect::new(
+        rect.x + pad,
+        rect.y + top,
+        (rect.w - pad * 2.0).max(12.0),
+        (rect.h - top - pad).max(12.0),
+    );
+    let inner_x = panel.x + 8.0;
+    let inner_w = (panel.w - 16.0).max(8.0);
+    let input_h = (panel.h * 0.28).clamp(20.0, 28.0);
+    let input_y = (panel.y + 24.0).min(panel.bottom() - input_h - 28.0).max(panel.y + 4.0);
+    let input = Rect::new(inner_x, input_y, inner_w, input_h);
+    let clear_w = (input_h - 4.0).clamp(14.0, 20.0);
+    let clear = Rect::new(input.right() - clear_w - 2.0, input.y + 2.0, clear_w, (input.h - 4.0).max(6.0));
+    let btn_h = (panel.h * 0.26).clamp(18.0, 26.0);
+    let btn_y = (panel.bottom() - btn_h - 8.0).max(input.bottom() + 4.0);
+    let gap = 6.0;
+    let btn_w = ((inner_w - gap) * 0.5).max(16.0);
+    let save_btn = Rect::new(inner_x, btn_y, btn_w, btn_h);
+    let cancel_btn = Rect::new(inner_x + btn_w + gap, btn_y, btn_w, btn_h);
+    PromptGeom { panel, input, clear, save_btn, cancel_btn }
+}
+
+fn file_safe(title: &str) -> String {
+    let s: String = title
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if s.trim_matches('_').is_empty() {
+        "chart".into()
+    } else {
+        s
+    }
+}
+
+fn utc_stamp(t: std::time::SystemTime) -> String {
+    let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
 
 /// Angular bins per revolution (1440 = one per minute on a day chart, 2.5 s on an hour chart).
 pub const SLOTS: usize = 1440;
@@ -604,7 +767,8 @@ fn format_period(secs: f64) -> String {
     }
 }
 
-/// Old-school circular chart recorder: clockwise paper, fading ink, solenoid pen carriage.
+/// Old-school circular chart recorder: clockwise paper, fading ink, solenoid pen carriage,
+/// and a built-in star menu to save plot values (`.csv`) or the rendered chart (`.png`).
 pub struct RotaryChart {
     title: String,
     chart: ChartVar,
@@ -623,6 +787,19 @@ pub struct RotaryChart {
     selection: Option<Selection>,
     /// Card flip: 0 = disc face, 1 = strip face.
     flip: Spring,
+    /// Star-menu radial channel + pending launch request.
+    menu: RadialVar,
+    menu_request: Option<RadialRequest>,
+    /// Default directory for radial Save (`None`: current working directory).
+    save_dir: Option<PathBuf>,
+    /// Active inline filename prompt (opened after choosing Save → Values or Save → Chart).
+    save_prompt: Option<SavePrompt>,
+    /// Brief paper confirmation banner at the bottom of the card (`(text, seconds_left)`).
+    stamp: Option<(String, f32)>,
+    /// Last successfully saved file path.
+    last_saved: Option<PathBuf>,
+    /// Theme seen on the most recent draw, used when exporting a chart PNG.
+    last_theme: Cell<Theme>,
 }
 
 impl RotaryChart {
@@ -639,6 +816,13 @@ impl RotaryChart {
             hover: None,
             selection: None,
             flip: Spring::snappy(0.0),
+            menu: RadialVar::new(),
+            menu_request: None,
+            save_dir: None,
+            save_prompt: None,
+            stamp: None,
+            last_saved: None,
+            last_theme: Cell::new(Theme::default()),
         }
     }
 
@@ -657,8 +841,345 @@ impl RotaryChart {
         self
     }
 
+    /// Folder used for relative filenames chosen in the radial Save prompt
+    /// (default: current working directory).
+    pub fn with_save_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.save_dir = Some(dir.into());
+        self
+    }
+
     pub fn chart_var(&self) -> ChartVar {
         self.chart.clone()
+    }
+
+    /// Most recently saved plot file path (CSV or PNG), if any.
+    pub fn last_saved(&self) -> Option<&FsPath> {
+        self.last_saved.as_deref()
+    }
+
+    /// Whether the inline filename Save prompt is currently open.
+    pub fn is_saving(&self) -> bool {
+        self.save_prompt.is_some()
+    }
+
+    /// Where the star menu button sits on an open or compact card (matches `Teleprinter` & `Book`).
+    pub fn star_at(rect: Rect) -> Vec2 {
+        Vec2::new(rect.right() - 16.0, rect.y + 14.0)
+    }
+
+    fn base_save_dir(&self) -> PathBuf {
+        self.save_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    fn default_filename(&self, kind: SaveKind) -> String {
+        let dir = self.base_save_dir();
+        let stem = format!("{}-{}", file_safe(&self.title), utc_stamp(std::time::SystemTime::now()));
+        let ext = kind.ext();
+        (1..1000)
+            .map(|k| {
+                if k == 1 {
+                    format!("{stem}.{ext}")
+                } else {
+                    format!("{stem}-{k}.{ext}")
+                }
+            })
+            .find(|name| !dir.join(name).exists())
+            .unwrap_or_else(|| format!("{stem}.{ext}"))
+    }
+
+    fn resolve_save_path(&self, raw: &str, kind: SaveKind) -> PathBuf {
+        crate::save_sheet::resolve_save_path(raw, &self.title, kind.ext(), self.save_dir.as_deref())
+    }
+
+    fn capture_snapshot(&self) -> SaveSnapshot {
+        let frame = self.chart.frame(self.life);
+        let selection = self.zoomed();
+        let traces = match selection {
+            Some(sel) => {
+                let (t0, t1) = self.span_of(sel, frame.now);
+                self.chart.window(t0, t1)
+            }
+            None => frame.traces.clone(),
+        };
+        SaveSnapshot { frame, selection, traces }
+    }
+
+    fn open_menu(&mut self, at: Vec2) {
+        let view_label = if self.showing_strip() { "Disc" } else { "Unroll" };
+        let life_label = if self.life == InkLife::Fade { "1 turn" } else { "Fade" };
+        let save_branch = RadialNode::branch(
+            "Save",
+            vec![
+                RadialNode::leaf("Values", CMD_SAVE_VALUES).with_glyph(glyph::graph),
+                RadialNode::leaf("Chart", CMD_SAVE_CHART).with_glyph(glyph::folded_map),
+            ],
+        )
+        .with_glyph(glyph::save);
+        let nodes = vec![
+            save_branch,
+            RadialNode::leaf(view_label, CMD_TOGGLE_VIEW).with_glyph(glyph::zoom),
+            RadialNode::leaf(life_label, CMD_TOGGLE_LIFE).with_glyph(glyph::clock),
+        ];
+        self.menu_request = Some(RadialRequest {
+            anchor: at,
+            title: self.title.clone(),
+            nodes,
+            target: self.menu.clone(),
+        });
+    }
+
+    fn begin_save(&mut self, kind: SaveKind) {
+        let snap = self.capture_snapshot();
+        let filename = self.default_filename(kind);
+        self.sweep = None;
+        self.hover = None;
+        self.save_prompt = Some(SavePrompt::new(kind, filename, snap));
+    }
+
+    fn act(&mut self, cmd: &str) {
+        match cmd {
+            CMD_SAVE_VALUES => self.begin_save(SaveKind::Values),
+            CMD_SAVE_CHART => self.begin_save(SaveKind::Chart),
+            CMD_TOGGLE_VIEW => {
+                if self.showing_strip() {
+                    self.flip.set_target(0.0);
+                } else {
+                    self.selection = Some(Selection::Whole);
+                    self.flip.set_target(1.0);
+                }
+                self.hover = None;
+            }
+            CMD_TOGGLE_LIFE => {
+                self.life = match self.life {
+                    InkLife::Fade => InkLife::FreshSheet,
+                    InkLife::FreshSheet => InkLife::Fade,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    fn format_csv(&self, traces: &[InkTrace]) -> String {
+        let unit = self.unit.replace(',', ";");
+        let mut out = String::with_capacity(64 + traces.len() * 44);
+        let _ = writeln!(out, "time_s,value,lo,hi,unit,joined");
+        for tr in traces {
+            let _ = writeln!(
+                out,
+                "{:.3},{:.4},{:.4},{:.4},{},{}",
+                tr.t_mid,
+                tr.mean * 100.0,
+                tr.lo * 100.0,
+                tr.hi * 100.0,
+                unit,
+                u8::from(tr.joined),
+            );
+        }
+        out
+    }
+
+    /// Save the currently visible plot values as CSV to `path`, returning how many points were written.
+    pub fn save_values_to(&self, path: impl AsRef<FsPath>) -> std::io::Result<usize> {
+        let snap = self.capture_snapshot();
+        self.write_values_snapshot(&snap, path.as_ref())
+    }
+
+    fn write_values_snapshot(&self, snap: &SaveSnapshot, path: &FsPath) -> std::io::Result<usize> {
+        let csv = self.format_csv(&snap.traces);
+        crate::save_sheet::write_str_with_parents(path, &csv)?;
+        Ok(snap.traces.len())
+    }
+
+    /// Render the chart (circular paper disc or active unrolled strip) to a crisp 2× PNG at `path`.
+    pub fn save_chart_to(&self, path: impl AsRef<FsPath>, theme: &Theme) -> std::io::Result<()> {
+        let snap = self.capture_snapshot();
+        self.write_chart_snapshot(&snap, path.as_ref(), theme)
+    }
+
+    fn write_chart_snapshot(&self, snap: &SaveSnapshot, path: &FsPath, theme: &Theme) -> std::io::Result<()> {
+        let (logical_w, logical_h) = if snap.selection.is_some() { (440.0, 260.0) } else { (360.0, 340.0) };
+        let vp = Vec2::new(logical_w, logical_h);
+        let rect = Rect::new(0.0, 0.0, logical_w, logical_h);
+        let mut text = TextEngine::new();
+        let mut canvas = MeshCanvas::new(vp, &mut text);
+        canvas.fill_rect(rect, theme.desk);
+        self.draw_clean_snapshot(&mut canvas, rect, theme, &snap.frame, snap.selection);
+        let list = canvas.finish();
+        let fb = Framebuffer::rasterize(&list, (logical_w * 2.0) as u32, (logical_h * 2.0) as u32);
+        crate::save_sheet::save_framebuffer_png(&fb, path)
+    }
+
+    fn draw_clean_snapshot(
+        &self,
+        c: &mut dyn Canvas,
+        rect: Rect,
+        theme: &Theme,
+        frame: &ChartFrame,
+        selection: Option<Selection>,
+    ) {
+        c.fill_rounded_rect(rect, theme.radius, theme.sheet);
+        c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
+        c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), 11.5, theme.accent, Align::Left);
+        if let Some(sel) = selection {
+            self.draw_strip(c, rect, Fold::Open, theme, sel, frame, true);
+            return;
+        }
+        let readout = match (frame.pen, frame.latest) {
+            (Some(v), _) => format!("{:.0} {}", v * 100.0, self.unit),
+            (None, Some(_)) => String::from("pen up"),
+            (None, None) => String::from("--"),
+        };
+        c.text(FontRole::Mono, &readout, Vec2::new(rect.right() - 12.0, rect.y + 15.0), 9.5, theme.brass, Align::Right);
+        let p = platter(rect, Fold::Open);
+        self.draw_disc(c, &p, frame, theme);
+        self.draw_solenoid(c, &p, frame, theme, true);
+        let mode = if frame.live { "" } else { "  playback" };
+        let label = format!("{}{}", format_period(frame.period), mode);
+        c.text(FontRole::Mono, &label, Vec2::new(rect.x + 10.0, rect.bottom() - 7.0), 8.0, theme.ink_muted, Align::Left);
+    }
+
+    fn commit_save_prompt(&mut self) {
+        let Some(prompt) = self.save_prompt.take() else { return };
+        let path = self.resolve_save_path(&prompt.filename, prompt.kind);
+        let short_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_string();
+        match prompt.kind {
+            SaveKind::Values => {
+                if prompt.snapshot.traces.is_empty() {
+                    self.stamp = Some(("Nothing to save".into(), 3.0));
+                    return;
+                }
+                match self.write_values_snapshot(&prompt.snapshot, &path) {
+                    Ok(n) => {
+                        self.last_saved = Some(path);
+                        self.stamp = Some((format!("Saved {n} pts · {short_name}"), 3.5));
+                    }
+                    Err(e) => {
+                        self.stamp = Some((format!("Couldn't save: {e}"), 6.0));
+                    }
+                }
+            }
+            SaveKind::Chart => {
+                let theme = self.last_theme.get();
+                match self.write_chart_snapshot(&prompt.snapshot, &path, &theme) {
+                    Ok(()) => {
+                        self.last_saved = Some(path);
+                        self.stamp = Some((format!("Saved chart · {short_name}"), 3.5));
+                    }
+                    Err(e) => {
+                        self.stamp = Some((format!("Couldn't save: {e}"), 6.0));
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_save_prompt(&self, c: &mut dyn Canvas, rect: Rect, theme: &Theme, prompt: &SavePrompt) {
+        let g = prompt_geom(rect);
+        let panel_bg = [theme.pocket[0], theme.pocket[1], theme.pocket[2], 0.96];
+        c.fill_rounded_rect(g.panel, 6.0, panel_bg);
+        c.stroke_rounded_rect(g.panel, 6.0, 1.4, theme.accent);
+        if g.panel.h < 28.0 || g.panel.w < 40.0 {
+            return;
+        }
+        c.push_clip(g.panel);
+        c.text(
+            FontRole::Ui,
+            prompt.kind.heading(),
+            Vec2::new(g.panel.x + 8.0, g.panel.y + 13.0),
+            10.5,
+            theme.brass,
+            Align::Left,
+        );
+
+        // Filename input field
+        c.fill_rounded_rect(g.input, 4.0, theme.desk);
+        c.stroke_rounded_rect(g.input, 4.0, 1.3, theme.accent);
+
+        let text_area = Rect::new(
+            g.input.x + 5.0,
+            g.input.y,
+            (g.clear.x - g.input.x - 8.0).max(4.0),
+            g.input.h,
+        );
+        let font_size = 9.5;
+        let prefix_end = prompt.byte_index(prompt.cursor);
+        let caret_raw_x = c.measure_text(FontRole::Mono, &prompt.filename[..prefix_end], font_size).x;
+        let scroll_x = (caret_raw_x - (text_area.w - 3.0).max(0.0)).max(0.0);
+        c.push_clip(text_area);
+        if prompt.filename.is_empty() {
+            c.text(
+                FontRole::Mono,
+                "filename...",
+                Vec2::new(text_area.x, text_area.center().y),
+                font_size,
+                theme.ink_muted,
+                Align::Left,
+            );
+        } else {
+            c.text(
+                FontRole::Mono,
+                &prompt.filename,
+                Vec2::new(text_area.x - scroll_x, text_area.center().y),
+                font_size,
+                theme.ink,
+                Align::Left,
+            );
+        }
+        if (prompt.caret_clock * 2.0) as u32 % 2 == 0 {
+            let cx = (text_area.x + caret_raw_x - scroll_x).clamp(text_area.x, text_area.right() - 1.0);
+            c.stroke_line(
+                Vec2::new(cx, g.input.y + 4.0),
+                Vec2::new(cx, g.input.bottom() - 4.0),
+                1.5,
+                theme.accent,
+            );
+        }
+        c.pop_clip();
+
+        // Quick-clear × button inside the input box
+        c.fill_rounded_rect(g.clear, 3.0, theme.spine);
+        let cc = g.clear.center();
+        let cr = 3.2;
+        c.stroke_line(Vec2::new(cc.x - cr, cc.y - cr), Vec2::new(cc.x + cr, cc.y + cr), 1.2, theme.ink_muted);
+        c.stroke_line(Vec2::new(cc.x + cr, cc.y - cr), Vec2::new(cc.x - cr, cc.y + cr), 1.2, theme.ink_muted);
+
+        // Helper hint if vertical room permits
+        if g.cancel_btn.y - g.input.bottom() >= 18.0 {
+            c.text(
+                FontRole::Ui,
+                "Enter to save · Esc to cancel",
+                Vec2::new(g.panel.center().x, (g.input.bottom() + g.save_btn.y) * 0.5),
+                8.5,
+                theme.ink_muted,
+                Align::Center,
+            );
+        }
+
+        // Save / Cancel buttons
+        c.fill_rounded_rect(g.save_btn, 4.0, theme.accent);
+        c.text(FontRole::Ui, "Save", g.save_btn.center(), 10.5, theme.desk, Align::Center);
+
+        c.fill_rounded_rect(g.cancel_btn, 4.0, theme.spine);
+        c.stroke_rounded_rect(g.cancel_btn, 4.0, 1.0, theme.rim);
+        c.text(FontRole::Ui, "Cancel", g.cancel_btn.center(), 10.5, theme.ink, Align::Center);
+        c.pop_clip();
+    }
+
+    fn draw_stamp(&self, c: &mut dyn Canvas, rect: Rect, theme: &Theme, msg: &str) {
+        let h = 18.0;
+        let r = Rect::new(rect.x + 8.0, rect.bottom() - h - 5.0, (rect.w - 16.0).max(12.0), h);
+        c.fill_rounded_rect(r, 4.0, theme.pocket);
+        c.stroke_rounded_rect(r, 4.0, 1.0, theme.brass);
+        c.push_clip(r.inset(4.0, 0.0));
+        c.text(FontRole::Mono, msg, r.center(), 8.5, theme.ink, Align::Center);
+        c.pop_clip();
     }
 
     /// The strip view's selection, if the chart is (flipping to) showing it.
@@ -888,14 +1409,25 @@ impl RotaryChart {
     }
 
     /// The flipped face: the chosen time window unrolled onto graph paper.
-    fn draw_strip(&self, c: &mut dyn Canvas, rect: Rect, fold: Fold, theme: &Theme, sel: Selection, frame: &ChartFrame) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_strip(
+        &self,
+        c: &mut dyn Canvas,
+        rect: Rect,
+        fold: Fold,
+        theme: &Theme,
+        sel: Selection,
+        frame: &ChartFrame,
+        for_export: bool,
+    ) {
         const PAPER: [f32; 4] = [0.91, 0.87, 0.77, 1.0];
         let ink = self.ink();
         let (now, period) = (frame.now, frame.period);
         let (t0, t1) = self.span_of(sel, now);
         let span = (t1 - t0).max(1e-9);
 
-        c.text(FontRole::Mono, &self.selection_label(sel, period), Vec2::new(rect.right() - 12.0, rect.y + 15.0), 9.5, theme.brass, Align::Right);
+        let right_x = if for_export { rect.right() - 12.0 } else { rect.right() - 32.0 };
+        c.text(FontRole::Mono, &self.selection_label(sel, period), Vec2::new(right_x, rect.y + 15.0), 9.5, theme.brass, Align::Right);
 
         let open = matches!(fold, Fold::Open);
         let bottom_pad = if open { 18.0 } else { 8.0 };
@@ -967,7 +1499,9 @@ impl RotaryChart {
             let right = if t1 >= now - 1e-9 { String::from("now") } else { format!("-{}", format_span(now - t1)) };
             c.text(FontRole::Mono, &left, Vec2::new(plot.x, y), 8.0, theme.ink_muted, Align::Left);
             c.text(FontRole::Mono, &right, Vec2::new(plot.right(), y), 8.0, theme.ink_muted, Align::Right);
-            c.text(FontRole::Mono, "click to flip back", Vec2::new(plot.x + plot.w * 0.5, y), 7.5, theme.ink_muted, Align::Center);
+            if !for_export {
+                c.text(FontRole::Mono, "click to flip back", Vec2::new(plot.x + plot.w * 0.5, y), 7.5, theme.ink_muted, Align::Center);
+            }
         }
     }
 
@@ -1042,6 +1576,34 @@ impl Piece for RotaryChart {
         self.ink()
     }
 
+    fn wants_keyboard(&self) -> bool {
+        self.save_prompt.is_some()
+    }
+
+    fn take_radial_request(&mut self) -> Option<RadialRequest> {
+        self.menu_request.take()
+    }
+
+    fn key(&mut self, key: Key, rect: Rect, fold: Fold) -> Touch {
+        if matches!(fold, Fold::Spine | Fold::Pip) {
+            return match key {
+                Key::Enter | Key::Space => Touch::UNFOLD,
+                _ => Touch::NONE,
+            };
+        }
+        match key {
+            Key::Enter | Key::Space => {
+                self.open_menu(Self::star_at(rect));
+                Touch::CONSUMED
+            }
+            Key::Escape if self.showing_strip() => {
+                self.flip.set_target(0.0);
+                Touch::CHANGED
+            }
+            _ => Touch::NONE,
+        }
+    }
+
     fn input(&mut self, ev: &Event, rect: Rect, fold: Fold) -> Touch {
         if matches!(fold, Fold::Spine | Fold::Pip) {
             self.sweep = None;
@@ -1053,10 +1615,119 @@ impl Piece for RotaryChart {
             }
             return Touch::NONE;
         }
+
+        // Inline filename Save sheet takes all keyboard & card pointer input while open.
+        if self.save_prompt.is_some() {
+            match *ev {
+                Event::PointerDown(q) => {
+                    if !rect.contains(q) {
+                        self.save_prompt = None;
+                        return Touch::NONE;
+                    }
+                    let star = Self::star_at(rect);
+                    if q.dist(star) <= 13.0 {
+                        self.save_prompt = None;
+                        self.open_menu(q);
+                        return Touch::CONSUMED;
+                    }
+                    let g = prompt_geom(rect);
+                    if g.save_btn.contains(q) {
+                        self.commit_save_prompt();
+                        return Touch::CHANGED;
+                    }
+                    if g.cancel_btn.contains(q) {
+                        self.save_prompt = None;
+                        return Touch::CHANGED;
+                    }
+                    if g.clear.contains(q) {
+                        if let Some(prompt) = &mut self.save_prompt {
+                            prompt.clear();
+                        }
+                        return Touch::CHANGED;
+                    }
+                    return Touch::CONSUMED;
+                }
+                Event::Key(key) => {
+                    match key {
+                        Key::Enter => {
+                            self.commit_save_prompt();
+                            return Touch::CHANGED;
+                        }
+                        Key::Escape => {
+                            self.save_prompt = None;
+                            return Touch::CHANGED;
+                        }
+                        Key::Backspace => {
+                            if let Some(p) = &mut self.save_prompt {
+                                p.backspace();
+                            }
+                            return Touch::CHANGED;
+                        }
+                        Key::Delete => {
+                            if let Some(p) = &mut self.save_prompt {
+                                p.delete();
+                            }
+                            return Touch::CHANGED;
+                        }
+                        Key::Left => {
+                            if let Some(p) = &mut self.save_prompt {
+                                p.cursor = p.cursor.saturating_sub(1);
+                                p.caret_clock = 0.0;
+                            }
+                            return Touch::CHANGED;
+                        }
+                        Key::Right => {
+                            if let Some(p) = &mut self.save_prompt {
+                                let len = p.filename.chars().count();
+                                p.cursor = (p.cursor + 1).min(len);
+                                p.caret_clock = 0.0;
+                            }
+                            return Touch::CHANGED;
+                        }
+                        Key::Home => {
+                            if let Some(p) = &mut self.save_prompt {
+                                p.cursor = 0;
+                                p.caret_clock = 0.0;
+                            }
+                            return Touch::CHANGED;
+                        }
+                        Key::End => {
+                            if let Some(p) = &mut self.save_prompt {
+                                p.cursor = p.filename.chars().count();
+                                p.caret_clock = 0.0;
+                            }
+                            return Touch::CHANGED;
+                        }
+                        Key::Space => {
+                            if let Some(p) = &mut self.save_prompt {
+                                p.insert_char(' ');
+                            }
+                            return Touch::CHANGED;
+                        }
+                        Key::Char(ch) => {
+                            if let Some(p) = &mut self.save_prompt {
+                                p.insert_char(ch);
+                            }
+                            return Touch::CHANGED;
+                        }
+                        _ => return Touch::CONSUMED,
+                    }
+                }
+                _ => return Touch::NONE,
+            }
+        }
+
         let p = platter(rect, fold);
         let angle_of = |q: Vec2| (q.y - p.center.y).atan2(q.x - p.center.x);
         match *ev {
             Event::PointerDown(q) if rect.contains(q) => {
+                let star = Self::star_at(rect);
+                if q.dist(star) <= 13.0 {
+                    self.sweep = None;
+                    self.hover = None;
+                    self.open_menu(q);
+                    return Touch::CONSUMED;
+                }
                 if self.showing_strip() {
                     self.flip.set_target(0.0);
                     self.hover = None;
@@ -1100,6 +1771,18 @@ impl Piece for RotaryChart {
     }
 
     fn step(&mut self, dt: f32) {
+        while let Some(cmd) = self.menu.take() {
+            self.act(&cmd);
+        }
+        if let Some(prompt) = &mut self.save_prompt {
+            prompt.caret_clock += dt;
+        }
+        if let Some((_, ttl)) = &mut self.stamp {
+            *ttl -= dt;
+            if *ttl <= 0.0 {
+                self.stamp = None;
+            }
+        }
         self.flip.step(dt);
     }
 
@@ -1115,33 +1798,39 @@ impl Piece for RotaryChart {
         if self.sweep.is_some() || !self.flip.is_settled() {
             return 0.0;
         }
-        if self.laid_r <= 0.0 {
-            return 1.0;
-        }
-        if !self.chart.is_live() {
-            // Playback time only moves when the producer pushes; check in once a second.
-            return 1.0;
-        }
-        let px_per_s = match self.zoomed() {
-            Some(sel) => {
-                let now = self.chart.now();
-                let (t0, t1) = self.span_of(sel, now);
-                if now > t1 && matches!(sel, Selection::Window { .. }) {
-                    return 1.0; // a window wholly in the past only changes as its ink fades
-                }
-                self.laid_w as f64 / (t1 - t0).max(1e-9)
-            }
-            None => self.laid_r as f64 * TAU as f64 / self.chart.period(),
-        };
-        let half_px = 0.5 / px_per_s.max(1e-9);
-        if half_px < 1.0 / 120.0 {
-            0.0
+        let mut due = if self.laid_r <= 0.0 || !self.chart.is_live() {
+            1.0
         } else {
-            half_px.min(1.0) as f32
+            let px_per_s = match self.zoomed() {
+                Some(sel) => {
+                    let now = self.chart.now();
+                    let (t0, t1) = self.span_of(sel, now);
+                    if now > t1 && matches!(sel, Selection::Window { .. }) {
+                        0.0
+                    } else {
+                        self.laid_w as f64 / (t1 - t0).max(1e-9)
+                    }
+                }
+                None => self.laid_r as f64 * TAU as f64 / self.chart.period(),
+            };
+            if px_per_s <= 0.0 {
+                1.0
+            } else {
+                let half_px = 0.5 / px_per_s.max(1e-9);
+                if half_px < 1.0 / 120.0 { 0.0 } else { half_px.min(1.0) as f32 }
+            }
+        };
+        if self.save_prompt.is_some() {
+            due = due.min(0.45);
         }
+        if let Some((_, ttl)) = &self.stamp {
+            due = due.min(ttl.clamp(0.05, 0.5));
+        }
+        due
     }
 
     fn draw(&self, c: &mut dyn Canvas, rect: Rect, fold: Fold, theme: &Theme) {
+        self.last_theme.set(*theme);
         let ink = self.ink();
         match fold {
             Fold::Pip => {
@@ -1165,35 +1854,43 @@ impl Piece for RotaryChart {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
                 c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
                 c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), 11.5, theme.accent, Align::Left);
-
                 if k > 0.5 {
                     if let Some(sel) = self.selection {
-                        self.draw_strip(c, rect, fold, theme, sel, &frame);
+                        self.draw_strip(c, rect, fold, theme, sel, &frame, false);
+                    }
+                    menu_star(c, Self::star_at(rect), theme.ink);
+                    if let Some(prompt) = &self.save_prompt {
+                        self.draw_save_prompt(c, rect, theme, prompt);
+                    } else if let Some((msg, _)) = &self.stamp {
+                        self.draw_stamp(c, rect, theme, msg);
                     }
                     c.pop_clip();
                     return;
                 }
-
                 let readout = if let Some(sw) = self.sweep {
                     self.selection_label(sw.selection(frame.now, frame.period), frame.period)
                 } else {
                     match (frame.pen, frame.latest) {
-                    (Some(v), _) => format!("{:.0} {}", v * 100.0, self.unit),
-                    (None, Some(_)) => String::from("pen up"),
-                    (None, None) => String::from("--"),
+                        (Some(v), _) => format!("{:.0} {}", v * 100.0, self.unit),
+                        (None, Some(_)) => String::from("pen up"),
+                        (None, None) => String::from("--"),
                     }
                 };
-                c.text(FontRole::Mono, &readout, Vec2::new(rect.right() - 12.0, rect.y + 15.0), 9.5, theme.brass, Align::Right);
-
+                c.text(FontRole::Mono, &readout, Vec2::new(rect.right() - 32.0, rect.y + 15.0), 9.5, theme.brass, Align::Right);
+                menu_star(c, Self::star_at(rect), theme.ink);
                 let p = platter(rect, fold);
                 self.draw_disc(c, &p, &frame, theme);
                 let detailed = matches!(fold, Fold::Open) || p.r >= 30.0;
                 self.draw_solenoid(c, &p, &frame, theme, detailed);
-
-                if matches!(fold, Fold::Open) {
+                if matches!(fold, Fold::Open) && self.stamp.is_none() && self.save_prompt.is_none() {
                     let mode = if frame.live { "" } else { "  playback" };
                     let label = format!("{}{}", format_period(frame.period), mode);
                     c.text(FontRole::Mono, &label, Vec2::new(rect.x + 10.0, rect.bottom() - 7.0), 8.0, theme.ink_muted, Align::Left);
+                }
+                if let Some(prompt) = &self.save_prompt {
+                    self.draw_save_prompt(c, rect, theme, prompt);
+                } else if let Some((msg, _)) = &self.stamp {
+                    self.draw_stamp(c, rect, theme, msg);
                 }
                 c.pop_clip();
             }
@@ -1438,5 +2135,168 @@ mod tests {
         let h = hourly.next_frame_in();
         assert!(h > 0.5 && h <= 1.0, "hour chart rim moves ~0.13 px/s, got {h}");
     }
-}
 
+    #[test]
+    fn star_menu_opens_save_branch_with_values_and_chart() {
+        let (mut rc, rect, _) = laid_chart();
+        let star = RotaryChart::star_at(rect);
+        rc.input(&Event::PointerDown(star), rect, Fold::Open);
+        let req = rc.take_radial_request().expect("star opens radial menu");
+        assert!(rc.take_radial_request().is_none(), "one request per click");
+        let save = req.nodes.iter().find(|n| n.label == "Save").expect("Save branch present");
+        let crate::radial::RadialAction::Branch(kids) = &save.action else {
+            panic!("Save should be a radial branch");
+        };
+        let children: Vec<&str> = kids.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(children, vec!["Values", "Chart"]);
+    }
+
+    #[test]
+    fn save_values_from_radial_menu_prompts_filename_and_writes_csv() {
+        let dir = std::env::temp_dir().join(format!("paperpulp_chart_csv_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let chart = ChartVar::playback(60.0);
+        for i in 0..40 {
+            chart.push_at(i as f64 * 0.5, 0.25 + (i as f32 * 0.01));
+        }
+        let mut rc = RotaryChart::new("Boiler Pressure", chart).with_unit("PSI").with_save_dir(&dir);
+        let rect = Rect::new(0.0, 0.0, 220.0, 210.0);
+        rc.on_layout(rect, Fold::Open);
+
+        rc.input(&Event::PointerDown(RotaryChart::star_at(rect)), rect, Fold::Open);
+        let req = rc.take_radial_request().expect("radial request");
+        req.target.send(CMD_SAVE_VALUES);
+        rc.step(0.016);
+        assert!(rc.is_saving() && rc.wants_keyboard(), "filename prompt should engage keyboard");
+
+        let g = prompt_geom(rect);
+        rc.input(&Event::PointerDown(g.clear.center()), rect, Fold::Open);
+        for ch in "lunch_run".chars() {
+            rc.input(&Event::Key(Key::Char(ch)), rect, Fold::Open);
+        }
+        rc.input(&Event::Key(Key::Enter), rect, Fold::Open);
+        assert!(!rc.is_saving() && !rc.wants_keyboard());
+
+        let saved = rc.last_saved().expect("saved csv path").to_path_buf();
+        assert_eq!(saved.file_name().and_then(|s| s.to_str()), Some("lunch_run.csv"));
+        let body = std::fs::read_to_string(&saved).expect("read csv");
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines[0], "time_s,value,lo,hi,unit,joined");
+        assert!(lines.len() >= 10, "expected plotted rows, got {}", lines.len());
+        assert!(lines[1].contains(",PSI,"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_chart_from_radial_menu_prompts_filename_and_writes_png() {
+        let dir = std::env::temp_dir().join(format!("paperpulp_chart_png_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let chart = ChartVar::playback(60.0);
+        for i in 0..120 {
+            let t = i as f64 * 0.25;
+            chart.push_at(t, 0.5 + 0.3 * (t as f32 * 0.4).sin());
+        }
+        let mut rc = RotaryChart::new("Boiler Chart", chart).with_unit("PSI").with_save_dir(&dir);
+        let rect = Rect::new(0.0, 0.0, 220.0, 210.0);
+        rc.on_layout(rect, Fold::Open);
+
+        rc.input(&Event::PointerDown(RotaryChart::star_at(rect)), rect, Fold::Open);
+        let req = rc.take_radial_request().expect("radial request");
+        req.target.send(CMD_SAVE_CHART);
+        rc.step(0.016);
+        assert!(rc.is_saving());
+
+        let g = prompt_geom(rect);
+        rc.input(&Event::PointerDown(g.clear.center()), rect, Fold::Open);
+        for ch in "boiler_disc.png".chars() {
+            rc.input(&Event::Key(Key::Char(ch)), rect, Fold::Open);
+        }
+        rc.input(&Event::PointerDown(g.save_btn.center()), rect, Fold::Open);
+        assert!(!rc.is_saving());
+
+        let saved = rc.last_saved().expect("saved png path").to_path_buf();
+        assert_eq!(saved.file_name().and_then(|s| s.to_str()), Some("boiler_disc.png"));
+        let bytes = std::fs::read(&saved).expect("read png");
+        assert!(bytes.len() > 200 && &bytes[..8] == b"\x89PNG\r\n\x1a\n", "valid PNG signature");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_prompt_escape_cancels_without_writing_and_survives_scrunch() {
+        use crate::desk::Desk;
+        use crate::testkit::assert_scrunch_safe;
+        let dir = std::env::temp_dir().join(format!("paperpulp_chart_cancel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let chart = ChartVar::playback(30.0);
+        chart.push_at(1.0, 0.5);
+        let mut rc = RotaryChart::new("Cancel Test", chart.clone()).with_save_dir(&dir);
+        let rect = Rect::new(0.0, 0.0, 220.0, 210.0);
+        rc.on_layout(rect, Fold::Open);
+
+        rc.input(&Event::PointerDown(RotaryChart::star_at(rect)), rect, Fold::Open);
+        let req = rc.take_radial_request().expect("radial request");
+        req.target.send(CMD_SAVE_VALUES);
+        rc.step(0.016);
+        rc.input(&Event::Key(Key::Escape), rect, Fold::Open);
+        assert!(!rc.is_saving());
+        assert!(rc.last_saved().is_none());
+        assert!(!dir.exists(), "cancel must not create files");
+
+        let mut desk = Desk::new();
+        let mut rc2 = RotaryChart::new("Scrunch Save", chart).with_save_dir(&dir);
+        rc2.begin_save(SaveKind::Values);
+        desk.add(rc2);
+        assert_scrunch_safe(&mut desk);
+    }
+
+    #[test]
+    fn desk_star_radial_save_branch_and_filename_prompt_end_to_end() {
+        use crate::desk::Desk;
+        let dir = std::env::temp_dir().join(format!("paperpulp_chart_desk_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let chart = ChartVar::playback(60.0);
+        for i in 0..80 {
+            chart.push_at(i as f64 * 0.5, 0.35 + 0.25 * (i as f32 * 0.2).sin());
+        }
+        let mut desk = Desk::new();
+        desk.add(RotaryChart::new("Line 4", chart).with_unit("PSI").with_save_dir(&dir));
+        let vp = Vec2::new(420.0, 320.0);
+        for _ in 0..10 {
+            let _ = desk.frame(vp, 0.016, &[]);
+        }
+        let rect = desk.active_rects()[0];
+        let star = RotaryChart::star_at(rect);
+
+        // 1. Click star -> top-level radial menu opens (petal 0 = Save branch)
+        let _ = desk.frame(vp, 0.016, &[Event::PointerDown(star), Event::PointerUp(star)]);
+        for _ in 0..20 {
+            let _ = desk.frame(vp, 0.016, &[]);
+        }
+        assert!(desk.radial.is_open(), "star opens chart radial menu");
+        assert_eq!(desk.radial.spoke_slots().len(), 3, "Save, Unroll, 1 turn");
+        let save_slot = desk.radial.spoke_slots()[0].center;
+
+        // 2. Click Save -> unfolds Values / Chart sub-wheel (2 spokes)
+        let _ = desk.frame(vp, 0.016, &[Event::PointerDown(save_slot), Event::PointerUp(save_slot)]);
+        for _ in 0..20 {
+            let _ = desk.frame(vp, 0.016, &[]);
+        }
+        assert!(desk.radial.is_open(), "Save branch unfolds Values/Chart sub-wheel");
+        assert_eq!(desk.radial.spoke_slots().len(), 2, "Values and Chart");
+
+        // 3. Click Values (petal 0) -> closes radial and opens inline filename prompt on the chart card
+        let val_slot = desk.radial.spoke_slots()[0].center;
+        let _ = desk.frame(vp, 0.016, &[Event::PointerDown(val_slot), Event::PointerUp(val_slot)]);
+        assert!(!desk.radial.is_open(), "picking Values closes radial");
+
+        // 4. Press Enter right away to accept default timestamped filename
+        let _ = desk.frame(vp, 0.016, &[Event::Key(Key::Enter)]);
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("save dir created")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        assert_eq!(files.len(), 1, "one CSV written: {files:?}");
+        assert_eq!(files[0].extension().and_then(|s| s.to_str()), Some("csv"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -7,10 +7,11 @@ repository.workspace = true
 description = "Headless core primitives, paper-folding layout, OKLCH color, and lyon vector text for paperpulp"
 
 [features]
-default = ["font-ui", "font-mono", "bitmap-emoji"]
+default = ["font-ui", "font-mono", "bitmap-emoji", "save-png"]
 font-ui = []
 font-mono = []
 testkit-png = ["dep:png"]
+save-png = ["dep:png"]
 # Colour bitmap glyphs (CBDT / sbix, e.g. Noto Color Emoji) drawn as mosaics; needs the PNG decoder.
 bitmap-emoji = ["dep:png"]
 

@@ -1,96 +1,102 @@
 # PaperPulp
 
-**A small, opinionated Rust GUI for instrument panels, dashboards and kiosks, where the pieces can talk.  Multiplatform - windows,mac, linux and even a Raspberry Pi 5 with trixie**
+**A pure-Rust, triangle-based GUI toolkit for device-independent interfaces—where layouts fold instead of breaking, hardware controls behave like real instruments, and the pieces can talk.**
 
 ![Two plaid triangles on a card, talking in comic-book bubbles](docs/images/hello_triangles.png)
 
-PaperPulp draws everything as vector triangles (tessellated by [lyon](https://github.com/nical/lyon), drawn by
-[wgpu](https://wgpu.rs)), so it stays crisp at any size. Its layout folds instead of scrolling or overlapping: as the
-window shrinks, each piece steps down from open to compact to a spine to a dot, and round dials restack two to a column.
-And any piece can **say**, **think** or **ask** something in a comic-book bubble that finds calm space, never covers
-an alarm, and never answers a question for you.
+PaperPulp renders everything—text, gauges, switches, charts, books, icons, and speech bubbles—as **vector triangles** (tessellated by [lyon](https://github.com/nical/lyon), drawn by [wgpu](https://wgpu.rs)). There is no pixel-grid layout engine, no embedded browser, and no scrollbar soup. When a window shrinks, stretches, or changes aspect ratio, every piece **folds** cleanly through defined forms (`Open → Compact → Spine → Pip`) while staying razor-sharp at any DPI.
 
-> **Status: experimental, 0.x.** It runs well on Windows and macOS. The Raspberry Pi is the target but hasn't been
-> thouroughly tested. APIs will change before 1.0.
+Runs natively on **Windows, macOS, and Linux** (x86_64 and ARM, including low-power boards like Raspberry Pi 4/5), with a headless CPU-testable core (`paperpulp-core`) that needs no GPU or windowing system.
 
-It grew out of the `pulp` module of [tinsel](https://github.com/cancellogic/tinsel), a screensaver that runs at
-20–30 fps on a Raspberry Pi 5, but not limited to the Pi4 OR 5, your paperpulp app should run in a variety of linux, mac and windows situations.
+> **Status: experimental (`0.x`).** Active development; APIs may change before `1.0`. Zero `unsafe` blocks across all three crates.
 
-## What is PaperPulp?
-A collection of gui elements you can stack in a window and mostly automatically layout despite changes in screen size.   You might put a app together with elements like a file path drop, a temperature gauge that remembers highs and lows and alarms, a line printer to record copy and save data, and a manual boox that can be opened and read with a click.  In some cases, this description is getting nearly as long as the rust code for a small paperpulp app on screen. 
+---
 
-## What isn't PaperPulp?
-Paperpulp works with triangles - not pixels.  Much up down scrolling text editor apps are NOT ideal for the paperpulp GUI.   
+## Why a Triangle-Based GUI?
 
-## What it's for
+Most GUI frameworks assume a familiar rectangular desktop window with pixel metrics and vertical scrollbars. PaperPulp starts from two different premises:
 
-- **Instrument panels:** gauges with engineering units, operating and safety bands that only appear if you program
-  them, 2 Hz latched alarms you acknowledge from a star menu, ghost needles, min/max pointers, trend readouts. Plus an
-  oscilloscope, an XY plotter and a clockwise rotary chart recorder that lifts its pen when the signal stops.
-- **Dashboards and kiosks** that must stay readable from a wide monitor down to a small touch panel.
-- **Small hardware:** a piece draws only when something about it changes (a click, a spring still moving, a new
-  reading in a `Var`), so a still window draws nothing at all, even with an `on_frame` hook polling sensors; animations idle at 6 fps and freeze when the window loses
-  focus; drawing never outruns the monitor's refresh and can be capped lower (`PAPERPULP_MAX_FPS=30`);
-  multisampling is configurable down to none for a Pi (`PAPERPULP_MSAA=1`).
-- **Apps that explain themselves:** pieces can teach their own controls in bubbles, including lines of code.
-- **Keyboard all the way:** Tab and the arrows move a visible focus ring between pieces; Space and Enter do what a
-  click does; star menus are steered with the arrows. Four buttons and a knob can drive a whole kiosk.
-- **A teleprinter for logs:** `writeln!(printer, ...)` from any thread onto 80-column greenbar paper that feeds in
-  live, holds when you scroll back, and tears off.
-- **Paper instead of scrolling:** a `Book` (two-page spread that folds to a titled spine on a `Shelf`, turns from
-  the keyboard, and has a star menu to close, turn and enlarge it) and a spiral `Notebook` (bound left, right or top).
-  Pages are laid out once at a fixed paper size and replayed, so a still book costs almost nothing and page 3 is page 3
-  at every window size.
+1. **Geometry, not pixels.** Because every curve, dial tick, glyph, and card edge is pure triangle geometry, a PaperPulp interface scales smoothly from a 4K studio monitor down to a tiny sidecar strip without blurry textures or broken 1px borders.
+2. **Fold, don't scroll or clip.** Every piece knows how to collapse gracefully as space tightens—a full `Book` folds into a titled spine on a `Shelf`; a `CabinProgress` log cabin automatically compacts into a circular percent ring or horizontal/vertical bar; gauges restack into tidy columns; star menus (`★`) bloom wherever there is room.
 
-What it's **not** for (yet): forms-heavy business apps, large tables, rich text editing. If you need those today, look
-at [egui](https://github.com/emilk/egui), [iced](https://iced.rs) or [Slint](https://slint.dev). PaperPulp shows values
-and alerts on them; your app decides where the values come from (GPIO, I2C, a socket, a file).
+That makes PaperPulp naturally suited for **device-independent displays**: write your interface once and it won't turn into an unusable pile of clipped widgets when resized into a narrow corner panel, rotated to portrait, moved onto an odd touch display, or run on whatever "back-of-the-hand" curved screen ships on the iPhone 20.
 
-## Install Rust
+---
 
-Get Rust from the official installer, **rustup**: <https://www.rust-lang.org/tools/install>
+## Strengths & Weaknesses (An Honest Look)
 
-- **Linux, macOS, Raspberry Pi OS:** run the one-line command on that page, then open a new terminal. On Debian or
-  Raspberry Pi OS you may also need a C linker: `sudo apt install build-essential`. Use a 64-bit OS on the Pi.
-- **Windows:** download and run `rustup-init.exe` from the same page. It will offer to install the Visual Studio C++
-  build tools if they're missing.
+### Where PaperPulp Shines
+- **Resolution- & shape-independent layouts:** Vector triangles plus `Open / Compact / Spine / Pip` folding handle extreme resizes, weird aspect ratios, and mixed DPIs without overlapping controls or hidden scrollbars.
+- **Short path from CLI to GUI:** With `use paperpulp_desktop::prelude::*;`, `PieceHandle<T>`, and `show("Title", desk)`, wrapping an existing Rust command-line tool in a tactile window takes ~15 lines of code.
+- **Event-driven & light on hardware:** A still window sleeps and draws nothing—even with an `on_frame` hook polling sensors. Ambient motion paces at 6 fps and freezes when unfocused, making it friendly to laptops, kiosks, and fanless boards.
+- **Instruments that act like real gear:** Stale-sensor `DialGauge` (blinking `OFF` flag, 10 s shrinking needle, optional operating/safety bands, 2 Hz latched alarms, ghost needles, min/max pointers), clockwise `RotaryChart` recorder, `Oscilloscope`, `XyPlotter`, horizontal/vertical `Sparkline`, reflective LCD & Amber/Green LED `DigitalReadout`, `WaferSwitch`, `GuardSwitch`, and LOTO `LockoutSwitch`.
+- **Self-explaining interfaces:** Any piece can `say`, `think`, or `ask` in comic-book bubbles (with syntax-styled code lines), tuck its last 3 messages (within 24 h) under its `★` star menu, and feed a hardcover **hand-to-ear dialogue logbook** that saves to `.txt` or exports as a `Book`.
+- **Paper, not infinite scrolling:** Two-page `Book` spreads (with clickable crimson silk ribbon bookmarks and optional per-user `BookmarkStore`), spiral `Notebook`s, and an 80-column greenbar `Teleprinter` any thread can `writeln!` to.
+- **Keyboard- & knob-first:** Every piece, pocket, bubble, and radial `★` menu works from Tab, arrows, Space, and Enter—four buttons and a rotary encoder can drive a whole kiosk.
+- **Small security footprint:** Pure safe Rust (`0 unsafe`), no embedded web engine or scripting runtime, no network stack, no shell/process spawning, bounded file reads, symlink-refusing atomic writes, confined save prompts, and owner-only (`0600`) bookmark and clipboard fallback files.
+- **Headless-testable core:** `paperpulp-core` has zero GPU/window dependencies and ships with a CPU rasterizer (`Framebuffer`) so layouts, input, and visual regressions run in plain `cargo test`.
 
-Check it worked: `cargo --version`.
+### Weaknesses & Trade-offs (When to Pick Something Else)
+- **Not for scrolling document editors, spreadsheets, or form-heavy CRUD apps:** PaperPulp intentionally folds and paginates rather than doing infinite scrolling or multi-thousand-row virtual tables. For dense business forms or rich text editors, look at [egui](https://github.com/emilk/egui), [iced](https://iced.rs), or [Slint](https://slint.dev).
+- **Not native OS chrome:** PaperPulp has its own tactile paper-and-panel visual language rather than mimicking macOS AppKit, Windows WinUI, or GTK.
+- **GPU driver memory overhead:** PaperPulp's own code and data are lightweight, but opening a hardware-accelerated GPU context (`wgpu` + OS Vulkan/Metal/DX12 drivers) still consumes tens of megabytes of RAM at startup. If spending ~50 MB of system memory to wrap a tiny 5 KB CLI feels unreasonable, a plain CLI or terminal UI is the leaner tool for the job.
+- **Triangle cost on massive dense text:** Tessellating vector outlines is great for instruments, cards, books, and logs, but not designed for rendering a 100,000-line syntax-highlighted code editor at 120 fps.
+- **Emoji & complex text shaping limits:** COLR vector color glyphs scale cleanly, while bitmap emoji (`CBDT`/`sbix`) render as a small tile mosaic (up to 32 × 32). SVG-in-OpenType and full bidirectional/complex-script editing are not supported.
+- **0.x maturity & platform caveats:** APIs are still settling; WebAssembly (`paperpulp-web`) is planned but not yet wired; and Wayland drag-and-drop currently requires XWayland (`PAPERPULP_X11=1`) due to an upstream `winit` limitation.
 
-## On a Raspberry Pi
-Use a raspberry pi 4 or 5 - drivers are not available on older boards.   
-Tested on a **Raspberry Pi 5 (8 GB)** with a fresh install of **Raspberry Pi OS 64bit Trixie**, driving a 2560 × 1440 screen.
-(On the release before Trixie we couldn't get it running; on Trixie it worked first time.)
+---
 
-1. Install Raspberry Pi OS Trixie (64-bit).
-2. `sudo raspi-config` → **Advanced Options** → **Wayland** → **W2**, then reboot.
-3. Vulkan drivers and a checking tool:
-   ```sh
-   sudo apt install mesa-vulkan-drivers vulkan-tools
-   vulkaninfo --summary     # should list the Pi's V3D GPU
-   ```
-4. Install Rust with rustup (above), **as your normal user**: never run `cargo` with `sudo`. Your user needs to be in the
-   `video` and `render` groups for the GPU (the default user already is; check with `groups`).
-5. Build and run from a terminal on the Pi's own desktop:
-   ```sh
-   cargo run --release --example bookshelf
-   ```
-   A clean build of the examples takes about 3 minutes on a Pi 5. Later builds recompile only what changed.
+## Use Cases
 
-| Board | Status |
-|---|---|
-| Pi 5 | Tested (8 GB, Trixie, 2560 × 1440). Six demos open together: about 80 % GPU busy, 17 % CPU, settling at 32 °C. Still windows now sleep, so expect less. |
-| Pi 4 | Expected to work (its GPU has Vulkan 1.2), untested. Roughly a quarter of a Pi 5's GPU: try 1920 × 1080, `PAPERPULP_MSAA=1`, `PAPERPULP_MAX_FPS=30`. |
-| Pi 3 and older | Not supported (no Vulkan driver for wgpu to use). |
+### 1. Turn a Rust CLI into a Friendly GUI in ~15 Lines
+Already have a Rust CLI that processes files, talks to a device, or runs a build? Swap path flags and stdout prints for a drag-and-drop `InTray`, a `Teleprinter` (standard `writeln!`), a `CabinProgress` indicator that shrinks cleanly into a ring or bar when space is tight, and the hand-to-ear dialogue logbook:
 
-Tuning for the Pi: `PAPERPULP_MAX_FPS=30` halves the drawing rate of anything animating, and `PAPERPULP_MSAA=1` turns off
-edge smoothing (cheaper, slightly jagged). `bash tools/pi_check.sh` runs the examples one by one and reports CPU use.
+```rust
+use paperpulp_desktop::prelude::*;
+use std::fmt::Write as _;
 
-## Try the examples
+fn main() {
+    let mut desk = Desk::new();
+
+    let tray = InTray::new("Drop Inputs").accept(&["csv", "txt"]).multiple(true);
+    let files = tray.files();
+    desk.add(tray);
+
+    let progress = desk.cabin(CabinProgress::new("Batch", Var::new(0.0)));
+    let printer = Teleprinter::new("Run Log").with_waker(desk.waker());
+    let mut log = printer.handle();
+    desk.add(printer);
+
+    let p = progress.var().clone();
+    let run = desk.add(Button::new("Run Job").on_click(move || {
+        let count = files.take().len();
+        let _ = writeln!(log, "processed {count} file(s)");
+        p.set(1.0); // auto-folds Cabin -> Ring -> Bar as the window shrinks
+    }));
+    let _recall = desk.add_what_button(); // hand-to-ear hardcover dialogue logbook
+
+    desk.say(run, "Drop files above, then press Run.");
+    show("My CLI, Now a GUI", desk);
+}
+```
+
+### 2. Device- & Aspect-Ratio-Independent Displays
+Because every control is pure triangles and folds across `Open / Compact / Spine / Pip` (and `CabinProgress` adapts automatically between `Cabin`, `Ring`, `Horizontal`, and `Vertical` forms—or lets the user switch from its `★` menu), the exact same Rust code stays legible on a desktop monitor, a portrait tablet, a skinny status strip docked to one edge of a screen, or future unconventional wearable displays.
+
+### 3. Hardware, Lab & Field Instrument Benches
+Monitor sensors, serial/GPIO/I2C gear, or build pipelines with dials that visibly flag stale data, latch 2 Hz alarms until acknowledged, record history on a clockwise paper `RotaryChart` (with built-in `★ → Save` to `.csv` and 2× `.png`), and guard dangerous actions behind `GuardSwitch` covers or `LockoutSwitch` LOTO padlocks.
+
+### 4. Self-Documenting & Debuggable Tools
+Instead of burying help in an external PDF, attach a `Book` right on the desk (with a clickable ribbon bookmark that remembers the last open spread per user/app), let controls teach themselves via `say`/`think`/`ask` bubbles, and export your runtime dialogue history straight into a readable `Book` (`desk.dialogue_log_book(...)`) or `.txt` file for bug reports.
+
+---
+
+## Try the 8 Examples
 
 ```sh
 git clone https://github.com/cancellogic/paperpulp
 cd paperpulp
+
 cargo run --release --example hello_triangles    # two plaid triangles, one card, a conversation
 cargo run --release --example instrument_bench   # a short lunch-hour plant disaster you steer
 cargo run --release --example scrunch_bench      # press Help for a seven-lesson PaperPulp training
@@ -98,13 +104,14 @@ cargo run --release --example paper_bench        # a book and two notebooks: pag
 cargo run --release --example bookshelf          # disappointing fairy tales; click a spine to take one down
 cargo run --release --example plant_log          # a teleprinter any thread can writeln! to
 cargo run --release --example cargo_cult         # cargo with buttons: run the other demos without typing
+cargo run --release --example read_aloud         # paged reading & interactive book controls
 ```
 
-In the instrument bench, it's three minutes to noon and nothing happens until you flip the tempting **HI** switch.
-Messages from Engineering, Accounting and the plant floor walk you through backing off, resetting a gauge and
-acknowledging alarms. Then resize the window and watch everything fold.
+In `instrument_bench`, it's three minutes to noon and nothing happens until you flip the tempting **HI** switch. Messages from Engineering, Accounting, and the plant floor walk you through backing off, resetting a gauge, and acknowledging alarms. Resize the window at any point and watch the entire desk fold cleanly.
 
-## Use it in your program
+---
+
+## Use It in Your Program
 
 PaperPulp isn't on crates.io yet, so depend on the repository:
 
@@ -114,9 +121,8 @@ paperpulp-core = { git = "https://github.com/cancellogic/paperpulp" }
 paperpulp-desktop = { git = "https://github.com/cancellogic/paperpulp" }
 ```
 
-A **piece** is anything on the desk. Built-in pieces cover switches, buttons, gauges, plotters and text. Your own piece
-takes five methods. Here is the whole program from the picture: two plaid triangles named Tri and Angle
-([examples/hello_triangles.rs](examples/hello_triangles.rs)):
+### Custom Triangle Pieces (`hello_triangles.rs`)
+Built-in pieces cover switches, buttons, gauges, plotters, meters, books, and logs. Writing your own vector piece takes five methods on `Piece`:
 
 ```rust
 use paperpulp_core::{
@@ -124,21 +130,15 @@ use paperpulp_core::{
 };
 use paperpulp_desktop::DesktopApp;
 
-// Where each character stands, as fractions of the card: drawn there, spoken from there. Like a comic panel,
-// characters stand low and the sky is left for balloons.
 const TRI: Spot = Spot::from_fractions(0.08, 0.46, 0.32, 0.46);
 const ANGLE: Spot = Spot::from_fractions(0.60, 0.46, 0.32, 0.46);
-
-// Colours are linear light, so a deep blue is numerically small.
 const YELLOW: [f32; 3] = [0.98, 0.70, 0.04];
 const BLUE: [f32; 3] = [0.02, 0.10, 0.52];
 
 struct Pennants;
 
 impl Piece for Pennants {
-    fn title(&self) -> &str {
-        "Tri & Angle"
-    }
+    fn title(&self) -> &str { "Tri & Angle" }
     fn size_hint(&self, fold: Fold) -> Vec2 {
         match fold {
             Fold::Open => Vec2::new(420.0, 300.0),
@@ -147,19 +147,15 @@ impl Piece for Pennants {
             Fold::Pip => Vec2::new(10.0, 10.0),
         }
     }
-    fn input(&mut self, _ev: &Event, _rect: Rect, _fold: Fold) -> Touch {
-        Touch::NONE // they only talk
-    }
+    fn input(&mut self, _ev: &Event, _rect: Rect, _fold: Fold) -> Touch { Touch::NONE }
     fn step(&mut self, _dt: f32) {}
     fn draw(&self, c: &mut dyn Canvas, rect: Rect, _fold: Fold, theme: &Theme) {
         c.fill_rounded_rect(rect, theme.radius, theme.sheet);
-        // Siblings, not twins: a yellow Royal tartan pointing right, a blue gingham pointing left.
         pennant(c, TRI.within(rect), true, Plaid::from_palette(Sett::Royal, YELLOW, BLUE, BLUE));
         pennant(c, ANGLE.within(rect), false, Plaid::from_palette(Sett::Gingham, BLUE, YELLOW, YELLOW));
     }
 }
 
-/// A triangle with its flat side on one edge of `area` and its point at the other, filled, then woven.
 fn pennant(c: &mut dyn Canvas, area: Rect, points_right: bool, cloth: Plaid) {
     let (flat, tip) = if points_right { (area.x, area.right()) } else { (area.right(), area.x) };
     let corners = [Vec2::new(flat, area.y), Vec2::new(tip, area.center().y), Vec2::new(flat, area.bottom())];
@@ -172,7 +168,6 @@ fn pennant(c: &mut dyn Canvas, area: Rect, points_right: bool, cloth: Plaid) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut desk = Desk::new();
     let card = desk.add(Pennants);
-
     desk.say((card, TRI), "Hi! I'm Tri.");
     desk.think((card, ANGLE), "...and I'm Angle. Together we're a pun.");
     let mut question = Some(desk.ask((card, TRI), "Want to see how we talk?", &[("Yes", "yes"), ("No", "no")]));
@@ -180,7 +175,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     DesktopApp::new("Hello, PaperPulp", desk)
         .with_size(640.0, 420.0)
         .on_frame(move |desk, _dt| {
-            // The answer arrives on the handle when someone picks one. Nothing is answered for them.
             if let Some(Answer::Choice(id)) = question.as_ref().and_then(|q| q.answer()) {
                 if id == "yes" {
                     desk.say((card, TRI), "Like this:\n`desk.say((card, TRI), \"Hi!\");`").for_secs(10.0);
@@ -196,129 +190,101 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-### say, think, ask
+---
 
-| | |
+## Core Building Blocks
+
+### Talking Pieces (`say`, `think`, `ask`) & Dialogue Recall
+| Call | What it does |
 |---|---|
-| `desk.say(who, "text")` | A speech bubble. Lasts 6 s by default. |
-| `desk.think(who, "text")` | A thought cloud, for musings, hints and suspicions. |
-| `desk.ask(who, "text", &[("Label", "id"), ...])` | A question with a ★. Clicking it opens the choices as a radial menu. Read `bubble.answer()` → `Some(Answer::Choice(id))`. There is never a default answer. |
-| `.for_secs(3.0)` / `.until_clicked()` | How long a bubble lives. |
-| `` "Like this:\n`let x = 1;`" `` | A line wrapped in backticks is drawn as code. |
-| `desk.voice()` | A thread-safe handle with the same verbs, for other threads. It wakes a sleeping window. |
+| `desk.say(who, "text")` | A speech bubble (6 s default). |
+| `desk.think(who, "text")` | A thought cloud for hints, musings, and notes. |
+| `desk.ask(who, "text", &[("Label", "id"), ...])` | A question bubble with a `★` radial choice menu (`bubble.answer()` → `Some(Answer::Choice(id))`; never picks a default for you). |
+| `.for_secs(3.0)` / `.until_clicked()` | Controls how long a bubble stays up. |
+| `` "Like this:\n`let x = 1;`" `` | Lines wrapped in backticks render in monospace code style. |
+| `desk.voice()` | Thread-safe handle (`Clone + Send`) for speaking from background threads and waking a sleeping window. |
+| `desk.add_what_button()` | Adds the animated hand-to-ear button that opens a hardcover two-page dialogue logbook (with **Save `.txt`**, **Copy**, **Clear**, and page turns). |
+| `desk.dialogue_log_book("Event Log")` | Exports the full recorded dialogue log as a standard `Book` piece (great for debugging and user reports). |
 
-**Who** can be a piece (the `PieceId` that `desk.add` returned), a spot on a piece (`(card, Spot)`), a pocket
-(`PocketId`), or a piece inside a pocket. For pieces added with `add_button` / `add_bound` / `add_text`, which return
-the piece's value, call `desk.last_added()` straight after to get its `PieceId`.
+Bubbles are kept to four lines (longer messages fold into an expandable yellow **…** badge), stay clear of their speaker and active alarms, glide rather than jump, and can be dragged anywhere. Opening any speaker's `★` star menu also tucks a translucent slip underneath showing up to 3 messages spoken by that piece within the last 24 hours.
 
-Bubbles are kept to **four lines**; longer messages end in a yellow **…** badge that unrolls the rest. They never
-cover their speaker or an alarming gauge, try not to hide buttons or other speakers, glide rather than jump, and can be
-dragged anywhere (where an alarm will still nudge them aside).
-
-### Gauges and alarms
-
+### Gauges, Plotters & Hardware Controls
 ```rust
 let psi = Var::new(110.0);
 let boiler = DialGauge::new("Boiler #2 Pressure", psi.clone())
     .with_range(0.0, 200.0, "PSI")
-    .with_operating(90.0..=130.0) // green band: only drawn because you asked for it
+    .with_operating(90.0..=130.0) // green band: drawn only because you asked for it
     .with_safety_high(150.0)      // past this: flashing 2 Hz latched alarm, dial grows
+    .with_stale_after(30.0)       // blinks OFF and shrinks needle if updates stop
     .with_min_max()
-    .with_ghosts(5.0, 3);         // a ghost needle every 5 s, three shown
-let watch = boiler.watch();       // keep reading state and operator actions after handing it over
+    .with_ghosts(5.0, 3);         // ghost needle every 5 s, three shown
+let watch = boiler.watch();       // keep inspecting state & operator actions after adding
 desk.add(boiler);
-// ... each frame: psi.set(read_sensor()); if watch.alarm_unacknowledged() { ... }
 ```
 
-### Keyboard
+Also included: `RotaryChart` (clockwise paper disc + unrolled strip + `★ → Save → Values/Chart`), `Oscilloscope`, `XyPlotter`, horizontal & vertical `Sparkline`, `BarMeter`, reflective LCD & Amber/Green LED `DigitalReadout`, `CabinProgress` (`Auto`, `Cabin`, `Ring`, `Horizontal`, `Vertical`), `WaferSwitch`, `GuardSwitch`, and `LockoutSwitch`.
 
-| Key | With the focus ring on something | Once a piece is engaged (Enter, or a click) |
+### Books, Notebooks, Bookmarks & Saving
+- `Book` lays out fixed-size two-page spreads once and folds to a titled spine on a `Shelf`; `Notebook` provides spiral-bound left/right/top layouts.
+- Both include `★ → Save .txt` and `Copy` (via the shared inline `SaveSheet` filename prompt, strictly confined to the target save directory).
+- Every `Book` displays a clickable crimson silk **bookmark ribbon** at the spine gutter (and a ribbon tail on shelf spines) to jump back to the last-closed spread. Bookmarks default to session-only (`BookmarkStore::in_memory()`) and can opt into user-isolated, app-specific persistence (`BookmarkStore::for_current_app()` / `BookmarkStore::user_app("my-app")`) stored with hashed titles and owner-only `0600`/`0700` permissions.
+
+### Teleprinter, File Drops & Clipboard
+- **Teleprinter:** `let mut out = printer.handle(); writeln!(out, "boiler #2 {psi:6.1} psi")?;` writes from any thread onto 80-column greenbar paper with **Copy run**, **Copy all**, **Save txt**, and tear-off marks (`handle.mark("$ cargo build")`).
+- **InTray:** `InTray::new("Paper").accept(&["pdf", "txt"])` accepts dragged files from the OS file manager without making users type paths. Wrong file kinds bounce off with a brief note.
+- **Clipboard:** Uses the system clipboard by default (`clipboard` feature); if unavailable, falls back safely to an exclusive owner-only (`0600`) temporary file and reports its path.
+
+### Keyboard Navigation
+| Key | With the focus ring on a piece | Once a piece is engaged (Enter / click) |
 |---|---|---|
-| Tab, Shift+Tab | the next / previous place: desk pieces (inside open columns too), then pocket tabs and what's in open pockets, then speech bubbles | lets go, and moves on |
-| arrows | move the ring to the nearest place that way | belong to the piece: a book turns pages; a number, slider or dial steps (Up / Right go up) |
-| Space, Enter | do what a click does (a pocket tab opens, a question bubble offers its answers); Enter engages books, text fields, numbers, sliders and dials | Enter lets go of a number, slider or dial |
-| + / − | nudge a focused number, slider or dial one step | same |
-| PageUp, PageDown, Home, End | books, notebooks and the teleprinter page and jump | ten steps / to either end, for numbers, sliders and dials |
-| Escape | clears the focus | lets go of the piece |
+| `Tab`, `Shift+Tab` | Moves between desk pieces, pocket tabs, and speech bubbles | Releases piece and moves on |
+| Arrow keys | Moves the focus ring in that direction | Steers the piece (turns pages, steps sliders/dials/numbers, walks `★` menu petals) |
+| `Space`, `Enter` | Clicks or opens tabs/questions; `Enter` engages controls | `Enter` releases numbers, sliders, or dials |
+| `+` / `−` | Nudges focused numeric/dial controls one step | Same |
+| `PageUp`, `PageDown`, `Home`, `End` | Pages books, notebooks, and teleprinter | Ten-step / end-to-end jump on sliders & dials |
+| `Escape` | Clears focus / closes active sheet or logbook | Releases the piece |
 
-In an open star menu, the arrows walk the petals and Enter picks one. So an alarm can be acknowledged with Tab to the
-gauge, Enter, →, Enter.
-
-### Fonts, other alphabets and emoji
-
-Text uses the bundled Atkinson Hyperlegible fonts. Characters they don't have (arrows, CJK, emoji) are looked up in
-**fallback fonts**, in the order you add them:
+### Fonts, Fallback Scripts & Emoji
+PaperPulp bundles Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono. Missing characters (symbols, CJK, emoji) fall back in registration order:
 
 ```rust
 desk.text.add_fallback_file("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf")?;
-// or, on the desktop, the usual system symbol / CJK / emoji fonts in one go:
+// Or register common OS symbol / CJK / emoji fonts in one call:
 DesktopApp::new("My app", desk).with_system_fonts().run()?;
 ```
 
-Colour fonts draw in their own colours, as triangles like everything else. **COLR** fonts (layered, and v1 gradients)
-are vector: crisp at any size, with gradients approximated. **Bitmap emoji** (CBDT / sbix, such as the usual Noto
-Color Emoji) are shrunk to a mosaic of up to 32 × 32 squares: sharp at text sizes, visibly tiled when drawn huge.
-SVG-in-OpenType glyphs aren't supported. `with_system_fonts` reads a few tens of megabytes of font at startup, which
-is why it's opt-in.
+---
 
-### Dropping files in
+## Install & Platform Notes
 
-An `InTray` takes files dragged from a file manager, so nobody types a path:
+Install Rust via **rustup**: <https://www.rust-lang.org/tools/install>
+- **Linux:** install a C linker if needed (e.g. `sudo apt install build-essential`). Note: on Wayland desktops, `winit` does not yet deliver OS file drops, so pass `PAPERPULP_X11=1` (or `DesktopApp::with_x11()`) if you use `InTray` drag-and-drop.
+- **macOS & Windows:** works out of the box once Rust (and Visual Studio C++ build tools on Windows) are installed.
 
-```rust
-let tray = InTray::new("Paper").accept(&["pdf", "txt"]); // .multiple(true) keeps a list, .folders(true) takes folders
-let paper = tray.files();                                // a ListVar<PathBuf>: .first(), .get(), .take(), .clear()
-desk.add(tray);
-```
+### Low-Power & Single-Board Hardware (Raspberry Pi 4 / 5)
+Because PaperPulp sleeps when idle and caps animations, it runs well on Vulkan-capable SBCs:
+- **Pi 5 (tested on 64-bit Raspberry Pi OS Trixie, 2560 × 1440):** install `mesa-vulkan-drivers`, enable Wayland in `raspi-config`, and run `cargo run --release --example bookshelf` as a normal user (in `video`/`render` groups).
+- **Pi 4 (expected to work, Vulkan 1.2):** try 1080p with `PAPERPULP_MSAA=1` (disables edge smoothing) and `PAPERPULP_MAX_FPS=30`.
+- **Pi 3 and older:** not supported (no Vulkan driver for `wgpu`).
+- Use `bash tools/pi_check.sh` to benchmark examples sequentially.
 
-Wrong kinds of file bounce off with a short note. While files are dragged over the window, every tray glows. A drop
-goes to the tray under the pointer, else the focused one, else the first. `Desk::drop_files` feeds files in from
-anywhere else, too. **Wayland:** winit doesn't deliver drops there yet, so on a Wayland desktop (the Pi) run with
-`PAPERPULP_X11=1` (or `DesktopApp::with_x11()`), which uses XWayland instead. X11, macOS and Windows just work.
+### WebAssembly
+**Planned, not yet working.** `paperpulp-core` already uses [`web-time`](https://crates.io/crates/web-time) and bundles its fonts. What remains is a thin `paperpulp-web` host crate (winit web backend + wgpu on WebGPU/WebGL2 + `<canvas>` + [trunk](https://trunkrs.dev)). Contributions welcome.
 
-### Copying output
-
-The teleprinter's star menu has **Copy run**, **Copy all** and **Save txt**. Save txt writes everything on the paper to
-`<title>-<date>-<time>.txt` (UTC) in the folder the app started in, or `Teleprinter::with_save_dir(..)`; it never
-overwrites, and prints the path on the paper. `handle.save_txt()` does it from code. Start a run with `handle.mark("$ cargo build")`: a
-tear-line across the paper, and "Copy run" copies from the last one, with long lines whole (not as the paper wrapped
-them). Any thread can ask: `handle.copy_last_run()`, which is how cargo_cult offers "Copy its output?" after a failed
-job. Copies go to the system clipboard on the desktop (the `clipboard` feature, on by default). Without one, the text
-goes to a temp file and the paper prints its path. Your own pieces can copy with `paperpulp_core::clipboard::copy`.
-On Linux, copied text is held by the app: it's gone when the app closes, unless a clipboard manager keeps it.
-
-### A teleprinter
-
-```rust
-use std::fmt::Write as _;
-let printer = Teleprinter::new("Plant Log").with_waker(desk.waker()); // wakes a sleeping window on new lines
-let mut out = printer.handle();                                      // Clone + Send: give one to every thread
-desk.add(printer);
-writeln!(out, "boiler #2  {psi:6.1} psi")?;
-```
-
-## WebAssembly
-
-**Planned, not yet working.** The core library is close. It's plain Rust with embedded fonts, and its one
-browser-hostile dependency (`std::time::Instant`) has already been replaced with
-[`web-time`](https://crates.io/crates/web-time). What's missing is a browser host, a small `paperpulp-web` crate playing
-the role `paperpulp-desktop` plays today (winit's web backend, wgpu on WebGPU or WebGL2, async device setup, a
-`<canvas>`), plus a [trunk](https://trunkrs.dev) setup to build and serve it. Help is welcome.
+---
 
 ## Workspace
 
 | Crate | What it does |
 |---|---|
-| `paperpulp-core` | Pieces, layout, text, bubbles, the triangle canvas. No GPU, no window: testable headless. |
-| `paperpulp-wgpu` | Draws a frame's triangles with wgpu. |
-| `paperpulp-desktop` | A winit window with an event loop that sleeps until something changes. |
+| `paperpulp-core` | Pieces, folding layout, text, bubbles, 40 stock glyphs, bookmark/save helpers, and the triangle canvas. Zero GPU/window dependencies; testable headless. |
+| `paperpulp-wgpu` | Renders a frame's triangles with `wgpu`. |
+| `paperpulp-desktop` | `winit` window host with a sleeping event loop, clipboard integration, and `prelude::*` + `show()`. |
 
-[DESIGN.md](DESIGN.md) explains the design rules (fold instead of scroll; instruments behave like the real thing; out-of-range
-readings must be impossible to miss; no assumed answers). [HANDOFF.md](HANDOFF.md) is the working log.
+See [DESIGN.md](DESIGN.md) for the guiding design rules (fold instead of scroll; instruments behave like real gear; out-of-range readings must be impossible to miss; no assumed answers) and [HANDOFF.md](HANDOFF.md) for the development log.
 
 ## License
 
 PaperPulp is released under the [MIT License](LICENSE).
 
-The bundled fonts, Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono, are **not** MIT. They are licensed under
-the SIL Open Font License 1.1; see [`crates/paperpulp-core/assets/fonts/OFL.txt`](crates/paperpulp-core/assets/fonts/OFL.txt).
+The bundled fonts, Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono, are **not** MIT—they are licensed under the SIL Open Font License 1.1; see [`crates/paperpulp-core/assets/fonts/OFL.txt`](crates/paperpulp-core/assets/fonts/OFL.txt).

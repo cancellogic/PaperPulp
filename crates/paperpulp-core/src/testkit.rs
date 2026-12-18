@@ -112,7 +112,7 @@ impl Framebuffer {
         }
     }
 
-    #[cfg(any(test, feature = "testkit-png"))]
+    #[cfg(any(test, feature = "testkit-png", feature = "save-png", feature = "bitmap-emoji"))]
     pub fn save_png(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
         let file = std::fs::File::create(path)?;
         let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);

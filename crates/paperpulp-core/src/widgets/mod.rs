@@ -12,13 +12,17 @@ pub mod keydeck;
 pub mod lanes;
 pub mod loom;
 pub mod loupe;
+pub mod meters;
 pub mod notebook;
 pub mod polygon;
 pub mod popup;
 pub mod shirt;
 pub mod slider;
+pub mod sparkline;
+pub mod switches;
 pub mod teleprinter;
 pub mod text_input;
+pub mod what;
 pub mod wheel;
 
 pub use book::{Book, Shelf};
@@ -41,3 +45,9 @@ pub use controls::{LedColor, LedLight, RockerSwitch, ScrubNumber, ToggleSwitch};
 pub use gauge::{DialGauge, GaugeState, GaugeWatch, Livery, TrendPer, WatchFace};
 pub use chart::{ChartVar, InkLife, RotaryChart};
 pub use plotter::{Oscilloscope, PlotVar, ScopeVar, XyPlotter};
+
+pub use meters::{BarMeter, CabinProgress, DigitalReadout, DisplayStyle, ProgressForm};
+pub use sparkline::{SparkVar, Sparkline};
+pub use switches::{GuardSwitch, LockoutSwitch, WaferSwitch};
+
+pub use what::WhatButton;

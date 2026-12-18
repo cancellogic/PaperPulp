@@ -79,11 +79,36 @@ pub(crate) fn deliver(sink: &mut Option<ClipboardSink>) {
 }
 
 fn to_file(id: u64, text: &str) -> Copied {
-    let path = std::env::temp_dir().join(format!("paperpulp-copy-{}-{id}.txt", std::process::id()));
-    match std::fs::write(&path, text) {
-        Ok(()) => Copied::File(path),
-        Err(e) => Copied::Failed(e.to_string()),
+    use std::io::Write;
+    let pid = std::process::id();
+    let dir = std::env::temp_dir();
+    for attempt in 0..32u32 {
+        let name = if attempt == 0 {
+            format!("paperpulp-copy-{pid}-{id}.txt")
+        } else {
+            format!("paperpulp-copy-{pid}-{id}-{attempt}.txt")
+        };
+        let path = dir.join(name);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(mut f) => match f.write_all(text.as_bytes()).and_then(|()| f.flush()) {
+                Ok(()) => return Copied::File(path),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&path);
+                    return Copied::Failed(e.to_string());
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Copied::Failed(e.to_string()),
+        }
     }
+    Copied::Failed("could not allocate unique temp clipboard file".into())
 }
 
 #[cfg(test)]
@@ -113,5 +138,39 @@ mod tests {
         let Some(Copied::File(path)) = ticket.outcome() else { panic!("expected a file") };
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "line one\nline two");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_file_is_owner_only_and_never_follows_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let next_id = NEXT.with(|n| n.get());
+        let planted = std::env::temp_dir().join(format!(
+            "paperpulp-copy-{}-{next_id}.txt",
+            std::process::id()
+        ));
+        let victim = std::env::temp_dir().join(format!(
+            "paperpulp-clip-victim-{}.txt",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&planted);
+        let _ = std::fs::remove_file(&victim);
+        std::fs::write(&victim, "UNTOUCHED").unwrap();
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+
+        let mut none_sink: Option<ClipboardSink> = None;
+        let ticket = copy("private journal snippet");
+        deliver(&mut none_sink);
+        let Some(Copied::File(path)) = ticket.outcome() else {
+            panic!("expected fallback file");
+        };
+        assert_ne!(path, planted, "must skip pre-planted symlink name");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "UNTOUCHED");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "fallback clipboard file must be owner-only 0600");
+
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(planted);
+        let _ = std::fs::remove_file(victim);
     }
 }

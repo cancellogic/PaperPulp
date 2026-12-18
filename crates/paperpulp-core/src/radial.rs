@@ -177,6 +177,8 @@ pub struct RadialWheel {
     hovered_spoke: Option<usize>,
     hovered_hub: bool,
     drag_armed: bool,
+    /// Up to 3 recent spoken/thought lines from this piece within the last 24h: `(age_tag, message)`.
+    context_notes: Vec<(String, String)>,
 }
 
 impl Default for RadialWheel {
@@ -204,6 +206,7 @@ impl RadialWheel {
             hovered_spoke: None,
             hovered_hub: false,
             drag_armed: false,
+            context_notes: Vec::new(),
         }
     }
 
@@ -233,6 +236,7 @@ impl RadialWheel {
         self.hovered_spoke = None;
         self.hovered_hub = false;
         self.drag_armed = true;
+        self.context_notes.clear();
         self.bloom = Spring::snappy(0.18);
         self.bloom.set_target(1.0);
         self.fit_to_viewport(viewport);
@@ -244,7 +248,18 @@ impl RadialWheel {
         self.hovered_spoke = None;
         self.hovered_hub = false;
         self.drag_armed = false;
+        self.context_notes.clear();
         self.bloom.set_target(0.0);
+    }
+
+    /// Attach up to 3 recent dialogue notes `(age_tag, text)` to show in a translucent slip under the wheel.
+    pub fn set_context_notes(&mut self, notes: Vec<(String, String)>) {
+        self.context_notes = notes;
+    }
+
+    /// Currently attached recent dialogue notes on this open wheel (for tests & inspection).
+    pub fn context_notes(&self) -> &[(String, String)] {
+        &self.context_notes
     }
 
     /// Returns the active slice of nodes for the current tree `path`, plus the active branch title.
@@ -707,6 +722,100 @@ impl RadialWheel {
             theme.ink,
             Align::Center,
         );
+
+        // Translucent per-speaker recent dialogue slip (up to 3 messages from the last 24h)
+        // tucked cleanly beneath the radial wheel (or above the banner if near the bottom edge).
+        if !self.context_notes.is_empty() && k >= 0.35 && viewport.y >= 160.0 {
+            let alpha = ((k - 0.35) / 0.65).clamp(0.0, 1.0);
+            let max_slip_w = (viewport.x - 24.0).clamp(140.0, 340.0);
+            let row_h = 17.0;
+            let pad_x = 10.0;
+            let pad_y = 6.0;
+            let age_col_w = 34.0;
+            let text_w = (max_slip_w - pad_x * 2.0 - age_col_w - 6.0).max(60.0);
+            let max_chars = ((text_w / 6.3).floor() as usize).max(12);
+
+            let mut prepared: Vec<(&str, String)> = Vec::with_capacity(self.context_notes.len().min(3));
+            let mut widest_chars = 14usize;
+            for (age, msg) in self.context_notes.iter().take(3) {
+                let flat: String = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+                let clipped = if flat.chars().count() > max_chars {
+                    let take = max_chars.saturating_sub(3);
+                    let mut s: String = flat.chars().take(take).collect();
+                    s.push_str("...");
+                    s
+                } else {
+                    flat
+                };
+                widest_chars = widest_chars.max(clipped.chars().count());
+                prepared.push((age.as_str(), clipped));
+            }
+
+            let slip_w = (pad_x * 2.0 + age_col_w + 6.0 + widest_chars as f32 * 6.35)
+                .clamp(168.0, max_slip_w);
+            let slip_h = pad_y * 2.0 + prepared.len() as f32 * row_h;
+            let slip_x = (self.hub.x - slip_w * 0.5)
+                .clamp(8.0, (viewport.x - slip_w - 8.0).max(8.0));
+
+            let mut wheel_bottom = self.hub.y + self.hub_radius + 10.0;
+            for (slot, node) in slots.iter().zip(nodes.iter()) {
+                let pr_s = self.petal_radius * k.min(1.0);
+                let extra = if node.label.contains('\n') || node.label.len() > 8 {
+                    let lines = node.label.lines().count().max(1) as f32;
+                    lines * 13.0 + 18.0
+                } else {
+                    4.0
+                };
+                wheel_bottom = wheel_bottom.max(slot.center.y + pr_s + extra);
+            }
+            let below_y = wheel_bottom + 4.0;
+            let above_y = br.y - slip_h - 6.0;
+            let slip_y = if below_y + slip_h <= viewport.y - 8.0 {
+                below_y
+            } else if above_y >= 8.0 {
+                above_y
+            } else {
+                (viewport.y - slip_h - 8.0).max(8.0)
+            };
+
+            let slip = Rect::new(slip_x, slip_y, slip_w, slip_h);
+            // Soft translucent dark slate card with brass hairline so it recedes behind the wheel
+            c.fill_rounded_rect(slip, 7.0, [0.07, 0.08, 0.11, 0.76 * alpha]);
+            c.stroke_rounded_rect(
+                slip,
+                7.0,
+                1.0,
+                [theme.brass[0], theme.brass[1], theme.brass[2], 0.48 * alpha],
+            );
+
+            for (i, (age, line)) in prepared.iter().enumerate() {
+                let cy = slip.y + pad_y + (i as f32 + 0.5) * row_h;
+                if i > 0 {
+                    c.stroke_line(
+                        Vec2::new(slip.x + pad_x, cy - row_h * 0.5),
+                        Vec2::new(slip.right() - pad_x, cy - row_h * 0.5),
+                        0.6,
+                        [theme.rim[0], theme.rim[1], theme.rim[2], 0.25 * alpha],
+                    );
+                }
+                c.text(
+                    FontRole::Mono,
+                    age,
+                    Vec2::new(slip.x + pad_x + age_col_w - 4.0, cy),
+                    9.2,
+                    [theme.brass[0], theme.brass[1], theme.brass[2], 0.88 * alpha],
+                    Align::Right,
+                );
+                c.text(
+                    FontRole::Ui,
+                    line,
+                    Vec2::new(slip.x + pad_x + age_col_w + 4.0, cy),
+                    10.2,
+                    [0.95, 0.94, 0.90, 0.90 * alpha],
+                    Align::Left,
+                );
+            }
+        }
     }
 }
 

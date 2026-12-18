@@ -812,7 +812,239 @@ pub fn paper_plane(c: &mut dyn Canvas, g: &GlyphCtx<'_>) {
     );
 }
 
-/// All 39 stock glyphs as `(name, GlyphFn)` — handy for showcases, palettes, and fuzz tests.
+/// Warm illustrated third-of-a-face with ear and animated cupping hand ("say that again?" — language-free).
+pub fn hand_to_ear(c: &mut dyn Canvas, g: &GlyphCtx<'_>) {
+    let (m, r) = (g.center(), g.radius());
+    let w = (r * 0.085).clamp(1.05, 2.4);
+
+    // Warm editorial color palette with crisp dark ink outline so it reads clearly on dark or light surfaces
+    let skin = [0.93, 0.74, 0.57, 1.0];
+    let skin_shade = [0.80, 0.56, 0.40, 1.0];
+    let hand_skin = [0.96, 0.79, 0.63, 1.0];
+    let hair = [0.33, 0.20, 0.13, 1.0];
+    let hair_hi = [0.48, 0.31, 0.20, 1.0];
+    let shirt = [0.27, 0.42, 0.56, 1.0];
+    let outline = [0.15, 0.11, 0.09, 1.0];
+    let wave_col = if g.active() || g.flash > 0.2 {
+        g.accent
+    } else {
+        [0.95, 0.70, 0.26, 1.0]
+    };
+
+    // Normalized coordinate helper (x, y in roughly -1..1)
+    let pt = |x: f32, y: f32| -> Vec2 { m.add(Vec2::new(x * r, y * r)) };
+    let lpt = |x: f32, y: f32| -> lyon::math::Point { point(m.x + x * r, m.y + y * r) };
+
+    // Gentle cupping gesture animation: rocks the hand smoothly toward the ear
+    let motion_wave = if g.t > 0.0 {
+        0.5 + 0.5 * (g.t * 3.1).sin()
+    } else if g.active() {
+        0.65
+    } else {
+        0.2
+    };
+    let cup = (motion_wave * 0.7 + g.flash * 0.9).clamp(0.0, 1.35);
+
+    // Transform a point on the cupping hand (pivots slightly forward/left around the wrist)
+    let pivot = Vec2::new(0.42, 0.84);
+    let ang = -0.115 * cup;
+    let (sa, ca) = ang.sin_cos();
+    let shift = Vec2::new(-0.042 * cup, -0.022 * cup);
+    let hpt = |x: f32, y: f32| -> lyon::math::Point {
+        let dx = x - pivot.x;
+        let dy = y - pivot.y;
+        let rx = pivot.x + dx * ca - dy * sa + shift.x;
+        let ry = pivot.y + dx * sa + dy * ca + shift.y;
+        point(m.x + rx * r, m.y + ry * r)
+    };
+    let hvec = |x: f32, y: f32| -> Vec2 {
+        let dx = x - pivot.x;
+        let dy = y - pivot.y;
+        let rx = pivot.x + dx * ca - dy * sa + shift.x;
+        let ry = pivot.y + dx * sa + dy * ca + shift.y;
+        m.add(Vec2::new(rx * r, ry * r))
+    };
+
+    // 1. Subtle shoulder/collar anchor at bottom-left
+    let mut collar = Path::builder();
+    collar.begin(lpt(-0.56, 0.88));
+    collar.cubic_bezier_to(lpt(-0.46, 0.66), lpt(-0.18, 0.62), lpt(0.10, 0.68));
+    collar.line_to(lpt(0.14, 0.88));
+    collar.end(true);
+    let collar_p = collar.build();
+    c.fill_path(&collar_p, FillRule::NonZero, shirt);
+    c.stroke_path(&collar_p, w * 0.9, outline);
+
+    // 2. Third-of-a-face profile (forehead -> nose -> lips -> chin -> jaw -> neck -> back of head)
+    let mut face = Path::builder();
+    face.begin(lpt(-0.44, -0.44));
+    // Brow & nose bridge
+    face.cubic_bezier_to(lpt(-0.52, -0.28), lpt(-0.54, -0.16), lpt(-0.58, -0.08));
+    // Distinct gentle nose tip
+    face.cubic_bezier_to(lpt(-0.71, 0.02), lpt(-0.69, 0.11), lpt(-0.55, 0.12));
+    // Lips & chin
+    face.cubic_bezier_to(lpt(-0.60, 0.19), lpt(-0.59, 0.25), lpt(-0.53, 0.28));
+    face.cubic_bezier_to(lpt(-0.57, 0.34), lpt(-0.54, 0.45), lpt(-0.44, 0.49));
+    // Jawline curving under to neck
+    face.cubic_bezier_to(lpt(-0.34, 0.54), lpt(-0.24, 0.54), lpt(-0.18, 0.68));
+    face.line_to(lpt(0.06, 0.68));
+    // Back of neck up behind ear to crown
+    face.cubic_bezier_to(lpt(0.08, 0.40), lpt(0.14, 0.04), lpt(0.12, -0.48));
+    face.cubic_bezier_to(lpt(0.04, -0.76), lpt(-0.32, -0.74), lpt(-0.44, -0.44));
+    face.end(true);
+    let face_p = face.build();
+    c.fill_path(&face_p, FillRule::NonZero, skin);
+    c.stroke_path(&face_p, w * 1.0, outline);
+
+    // Soft cheek/jaw shadow under the ear
+    let mut jaw_sh = Path::builder();
+    jaw_sh.begin(lpt(-0.22, 0.50));
+    jaw_sh.cubic_bezier_to(lpt(-0.12, 0.46), lpt(-0.04, 0.38), lpt(-0.02, 0.28));
+    jaw_sh.line_to(lpt(0.04, 0.64));
+    jaw_sh.line_to(lpt(-0.16, 0.64));
+    jaw_sh.end(true);
+    c.fill_path(&jaw_sh.build(), FillRule::NonZero, [skin_shade[0], skin_shade[1], skin_shade[2], 0.42]);
+
+    // 3. Hair cap with sideburn framing the temple & ear
+    let mut hair_b = Path::builder();
+    hair_b.begin(lpt(-0.47, -0.40));
+    hair_b.cubic_bezier_to(lpt(-0.44, -0.82), lpt(0.04, -0.92), lpt(0.20, -0.58));
+    hair_b.cubic_bezier_to(lpt(0.25, -0.40), lpt(0.20, -0.18), lpt(0.08, -0.18));
+    hair_b.cubic_bezier_to(lpt(0.06, -0.34), lpt(-0.06, -0.40), lpt(-0.14, -0.22));
+    // Neat sideburn tucking in front of the ear
+    hair_b.cubic_bezier_to(lpt(-0.16, -0.10), lpt(-0.22, -0.14), lpt(-0.22, -0.30));
+    hair_b.cubic_bezier_to(lpt(-0.28, -0.44), lpt(-0.38, -0.44), lpt(-0.47, -0.40));
+    hair_b.end(true);
+    let hair_p = hair_b.build();
+    c.fill_path(&hair_p, FillRule::NonZero, hair);
+    c.stroke_path(&hair_p, w * 0.95, outline);
+
+    // Subtle warm hair highlight curve
+    let mut hhi = Path::builder();
+    hhi.begin(lpt(-0.32, -0.60));
+    hhi.cubic_bezier_to(lpt(-0.14, -0.74), lpt(0.04, -0.68), lpt(0.10, -0.50));
+    hhi.end(false);
+    c.stroke_path(&hhi.build(), (w * 0.9).max(1.0), hair_hi);
+
+    // 4. Expressive attentive eye & raised eyebrow on the left-third of the face
+    let eye_c = pt(-0.42, -0.15);
+    c.fill_circle(eye_c, (r * 0.065).max(1.2), outline);
+    if r >= 12.0 {
+        c.fill_circle(pt(-0.44, -0.17), (r * 0.022).max(0.6), [0.98, 0.97, 0.95, 1.0]);
+    }
+    let mut brow = Path::builder();
+    brow.begin(lpt(-0.52, -0.28));
+    brow.cubic_bezier_to(lpt(-0.45, -0.34), lpt(-0.36, -0.32), lpt(-0.30, -0.26));
+    brow.end(false);
+    c.stroke_path(&brow.build(), (w * 0.95).max(1.1), outline);
+
+    // Gentle listening smile / open mouth line
+    c.stroke_line(pt(-0.55, 0.25), pt(-0.44, 0.26), (w * 0.72).max(0.9), outline);
+
+    // 5. Ear (center, warmly colored & clearly modeled)
+    let mut ear = Path::builder();
+    ear.begin(lpt(-0.08, -0.14));
+    ear.cubic_bezier_to(lpt(-0.06, -0.34), lpt(0.18, -0.34), lpt(0.18, -0.02));
+    ear.cubic_bezier_to(lpt(0.18, 0.24), lpt(0.04, 0.34), lpt(-0.06, 0.26));
+    ear.cubic_bezier_to(lpt(-0.12, 0.22), lpt(-0.10, 0.12), lpt(-0.08, -0.14));
+    ear.end(true);
+    let ear_p = ear.build();
+    c.fill_path(&ear_p, FillRule::NonZero, skin);
+    c.stroke_path(&ear_p, w * 1.0, outline);
+
+    // Ear inner shadow + concha hook
+    let mut ear_in = Path::builder();
+    ear_in.begin(lpt(-0.02, -0.10));
+    ear_in.cubic_bezier_to(lpt(0.02, -0.22), lpt(0.11, -0.16), lpt(0.09, 0.02));
+    ear_in.cubic_bezier_to(lpt(0.08, 0.14), lpt(0.00, 0.16), lpt(-0.02, 0.10));
+    ear_in.end(false);
+    c.stroke_path(&ear_in.build(), (w * 0.82).max(1.0), skin_shade);
+
+    // 6. Animated cupping hand behind the ear (palm facing left toward the ear, 4 curved fingers + thumb)
+    // Forearm cuff at bottom-right
+    let mut wrist = Path::builder();
+    wrist.begin(hpt(0.28, 0.88));
+    wrist.line_to(hpt(0.32, 0.66));
+    wrist.line_to(hpt(0.58, 0.66));
+    wrist.line_to(hpt(0.62, 0.88));
+    wrist.end(true);
+    let wrist_p = wrist.build();
+    c.fill_path(&wrist_p, FillRule::NonZero, shirt);
+    c.stroke_path(&wrist_p, w * 0.9, outline);
+
+    // Cupped hand body (wrist -> thumb -> cupped hollow -> 4 rounded fingertips -> outer palm)
+    let mut hand = Path::builder();
+    hand.begin(hpt(0.32, 0.68));
+    // Thumb arching up-left beneath the ear lobe
+    hand.cubic_bezier_to(hpt(0.22, 0.54), hpt(0.12, 0.42), hpt(0.14, 0.28));
+    hand.cubic_bezier_to(hpt(0.16, 0.20), hpt(0.26, 0.20), hpt(0.30, 0.30));
+    // Inner cupped palm edge sweeping behind the ear up to the index fingertip
+    hand.cubic_bezier_to(hpt(0.34, 0.12), hpt(0.30, -0.22), hpt(0.18, -0.44));
+    // Curled fingertips arching around the upper-right
+    hand.cubic_bezier_to(hpt(0.18, -0.56), hpt(0.34, -0.58), hpt(0.42, -0.48));
+    hand.cubic_bezier_to(hpt(0.54, -0.50), hpt(0.64, -0.40), hpt(0.66, -0.28));
+    hand.cubic_bezier_to(hpt(0.78, -0.24), hpt(0.84, -0.06), hpt(0.80, 0.14));
+    // Outer palm heel curving cleanly back down to wrist
+    hand.cubic_bezier_to(hpt(0.76, 0.42), hpt(0.66, 0.58), hpt(0.56, 0.68));
+    hand.end(true);
+    let hand_p = hand.build();
+    c.fill_path(&hand_p, FillRule::NonZero, hand_skin);
+    c.stroke_path(&hand_p, w * 1.0, outline);
+
+    // Subtle cupped palm interior shading so the cup reads 3D
+    let mut cup_sh = Path::builder();
+    cup_sh.begin(hpt(0.30, 0.34));
+    cup_sh.cubic_bezier_to(hpt(0.40, 0.18), hpt(0.42, -0.12), hpt(0.30, -0.34));
+    cup_sh.cubic_bezier_to(hpt(0.46, -0.18), hpt(0.52, 0.16), hpt(0.38, 0.42));
+    cup_sh.end(true);
+    c.fill_path(&cup_sh.build(), FillRule::NonZero, [skin_shade[0], skin_shade[1], skin_shade[2], 0.36]);
+
+    // Three crisp finger-separation curves so the curled fingers are unmistakable
+    let fw = (w * 0.72).max(0.9);
+    for (p0, p1, p2) in [
+        ((0.40, -0.46), (0.48, -0.28), (0.48, -0.10)),
+        ((0.62, -0.32), (0.64, -0.14), (0.60, 0.04)),
+        ((0.76, -0.12), (0.74, 0.06), (0.68, 0.22)),
+    ] {
+        let mut f_line = Path::builder();
+        f_line.begin(hpt(p0.0, p0.1));
+        f_line.quadratic_bezier_to(hpt(p1.0, p1.1), hpt(p2.0, p2.1));
+        f_line.end(false);
+        c.stroke_path(&f_line.build(), fw, outline);
+    }
+
+    // Subtle tiny motion arc behind the hand when moving/active
+    if cup > 0.35 && r >= 13.0 {
+        let mut mv = Path::builder();
+        mv.begin(hpt(0.86, -0.30));
+        mv.quadratic_bezier_to(hpt(0.95, -0.12), hpt(0.90, 0.08));
+        mv.end(false);
+        c.stroke_path(
+            &mv.build(),
+            (w * 0.75).max(0.95),
+            [wave_col[0], wave_col[1], wave_col[2], 0.72],
+        );
+    }
+    let _ = hvec(0.0, 0.0);
+
+    // 7. Incoming warm sound-wave arcs approaching from the left toward the face/ear
+    let arc_pts = |cx: f32, cy: f32, rx: f32, ry: f32, a0: f32, a1: f32, steps: usize| -> Vec<Vec2> {
+        (0..=steps)
+            .map(|i| {
+                let f = i as f32 / steps as f32;
+                let a = a0 + (a1 - a0) * f;
+                m.add(Vec2::new((cx + rx * a.cos()) * r, (cy + ry * a.sin()) * r))
+            })
+            .collect()
+    };
+    let w1 = arc_pts(-0.58, -0.24, 0.16, 0.22, PI * 0.72, PI * 1.28, 7);
+    c.stroke_polyline(&w1, (w * 0.92).max(1.1), wave_col);
+    let w2_alpha = (0.55 + 0.45 * motion_wave).clamp(0.45, 1.0);
+    let w2 = arc_pts(-0.68, -0.24, 0.24, 0.34, PI * 0.74, PI * 1.26, 9);
+    c.stroke_polyline(&w2, (w * 0.82).max(1.0), [wave_col[0], wave_col[1], wave_col[2], w2_alpha]);
+}
+
+/// All 40 stock glyphs as `(name, GlyphFn)` — handy for showcases, palettes, and fuzz tests.
 pub const ALL: &[(&str, GlyphFn)] = &[
     ("ok", ok),
     ("close", close),
@@ -853,4 +1085,5 @@ pub const ALL: &[(&str, GlyphFn)] = &[
     ("paper_fold", paper_fold),
     ("page_turn", page_turn),
     ("paper_plane", paper_plane),
+    ("hand_to_ear", hand_to_ear),
 ];

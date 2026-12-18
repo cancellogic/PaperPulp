@@ -11,7 +11,10 @@ pub mod oklch;
 pub mod pages;
 pub mod piece;
 pub mod plaid;
+pub mod prefs;
+pub mod prelude;
 pub mod radial;
+pub mod save_sheet;
 pub mod seeds;
 pub mod stained_glass;
 pub mod bubble;
@@ -22,9 +25,10 @@ pub mod var;
 pub mod widgets;
 
 pub use canvas::{capture, Canvas, DrawBatch, DrawList, Mark, MeshCanvas, Snapshot, Vertex};
+pub use prefs::BookmarkStore;
 pub use desk::{Accordion, Desk, Edge, LayoutStyle, Placement, Pocket};
-pub use bubble::{Answer, Bubble, BubbleKind, Voice};
-pub use desk::{PieceId, PocketId, Speaker, Spot};
+pub use bubble::{Answer, Bubble, BubbleKind, DialogueEntry, DialogueLog, Voice};
+pub use desk::{PieceHandle, PieceId, PocketId, Speaker, Spot};
 pub use wake::Waker;
 pub use drag::{lean, DragActive, DragDrop, DropOutcome, Flight, SnapBack};
 pub use geom::{nearest, Rect, Vec2};
@@ -42,7 +46,7 @@ pub use widgets::{
     tether, Book, Shelf, Button, ChartVar, InTray, ColorWheel, CycleButton, Dial, DialGauge, GaugeState, GaugeWatch, Livery, TrendPer, InputMode, KeyCap,
     InkLife, KeyDeck, Label, LedColor, LedLight, LightnessLanes, Loupe, Orientation, Oscilloscope,
     Notebook, PlaidLoom, PrinterHandle, Teleprinter, PlotVar, PolygonGlyph, Popup, PopupHandle, RockerSwitch, RotaryChart, ScopeVar, ScrubNumber,
-    Slider, TShirtPalette, TextInput, ToggleSwitch, WatchFace, XyPlotter,
+    BarMeter, CabinProgress, DigitalReadout, DisplayStyle, ProgressForm, GuardSwitch, LockoutSwitch, Slider, SparkVar, Sparkline, WaferSwitch, TShirtPalette, TextInput, ToggleSwitch, WatchFace, WhatButton, XyPlotter,
 };
 
 #[cfg(test)]
@@ -733,4 +737,229 @@ mod tests {
         assert!(glyph::ALL.len() >= 39);
         testkit::assert_scrunch_safe(&mut desk);
     }
+
+    #[test]
+    fn prelude_callbacks_piece_handle_and_what_dialogue_log_survive_bubble_fade() {
+        use crate::prelude::*;
+        use std::rc::Rc;
+        use std::cell::Cell;
+
+        let clicks = Rc::new(Cell::new(0u32));
+        let toggles = Rc::new(Cell::new(0u32));
+        let rockers = Rc::new(Cell::new(0u32));
+        let scrubs = Rc::new(Cell::new(0u32));
+
+        let mut desk = Desk::new().with_layout(LayoutStyle::Stack);
+        let c1 = clicks.clone();
+        let go = desk.add_button_handle(Button::new("Go").on_click(move || c1.set(c1.get() + 1)));
+        let t1 = toggles.clone();
+        let sw = desk.add_handle(ToggleSwitch::new("Pump", false).on_change(move |_| t1.set(t1.get() + 1)));
+        let r1 = rockers.clone();
+        let rk = desk.add_handle(RockerSwitch::new("Fan", false).on_change(move |_| r1.set(r1.get() + 1)));
+        let s1 = scrubs.clone();
+        let sc = desk.add_handle(
+            ScrubNumber::new("Rate", 1.0, 0.0, 10.0, 1.0).on_change(move |_| s1.set(s1.get() + 1)),
+        );
+        let fuel = desk.gauge(DialGauge::percent("Fuel", Var::new(78.0)));
+        let cabin = desk.cabin(CabinProgress::new("Cabin", Var::new(0.5)));
+        let what_id = desk.add_what_button();
+
+        let vp = Vec2::new(980.0, 440.0);
+        let _ = desk.frame(vp, 0.05, &[]);
+
+        // Fire callbacks via user clicks
+        let r_go = desk.main.placements()[go.id().index()].rect;
+        let _ = desk.frame(vp, 0.05, &[Event::PointerDown(r_go.center())]);
+        assert_eq!(clicks.get(), 1);
+        assert!(go.take_pressed());
+
+        let r_sw = desk.main.placements()[sw.id().index()].rect;
+        let _ = desk.frame(vp, 0.05, &[Event::PointerDown(r_sw.center())]);
+        assert_eq!(toggles.get(), 1);
+        assert!(sw.get());
+
+        let r_rk = desk.main.placements()[rk.id().index()].rect;
+        let _ = desk.frame(vp, 0.05, &[Event::PointerDown(Vec2::new(r_rk.right() - 12.0, r_rk.center().y))]);
+        assert_eq!(rockers.get(), 1);
+        assert!(rk.get());
+
+        let r_sc = desk.main.placements()[sc.id().index()].rect;
+        let _ = desk.frame(vp, 0.05, &[Event::PointerDown(Vec2::new(r_sc.right() - 12.0, r_sc.center().y + 7.0))]);
+        assert_eq!(scrubs.get(), 1);
+        assert!((sc.get() - 2.0).abs() < 1e-3);
+
+        // PieceHandle acts as BOTH Var and Speaker
+        fuel.set(64.0);
+        cabin.set(0.85);
+        assert!((fuel.get() - 64.0).abs() < 1e-3);
+
+        desk.bubbles.set_clock(10.0);
+        let _b1 = desk.say(&fuel, "Boiler check complete.");
+        let _b2 = desk.think(&cabin, "Roof shingles are almost done.");
+        let _ = desk.frame(vp, 0.05, &[]);
+        let _ = desk.frame(vp, 0.05, &[]);
+        assert_eq!(desk.bubbles.live_count(), 2);
+
+        // Advance past the 6-second bubble fade timeout -> bubbles vanish from desk
+        desk.bubbles.set_clock(18.0);
+        let _ = desk.frame(vp, 0.05, &[]);
+        assert_eq!(desk.bubbles.live_count(), 0, "speech/thought bubbles should fade after 6 s");
+
+        // DialogueLog still remembers every faded message with resolved speaker names
+        let entries = desk.dialogue_log().entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].speaker_name, "Fuel");
+        assert_eq!(entries[0].text, "Boiler check complete.");
+        assert_eq!(entries[1].speaker_name, "Cabin");
+        assert_eq!(entries[1].kind, BubbleKind::Thought);
+
+        // Clicking WHAT? opens the archival transcript sheet, renders cleanly, and Escape closes it
+        let r_what = desk.main.placements()[what_id.index()].rect;
+        let dl_open = desk.frame(vp, 0.05, &[Event::PointerDown(r_what.center())]);
+        assert!(desk.is_dialogue_log_open());
+        assert!(!dl_open.vertices.is_empty());
+
+        let _ = desk.frame(vp, 0.05, &[Event::Key(Key::Escape)]);
+        assert!(!desk.is_dialogue_log_open());
+
+        testkit::assert_scrunch_safe(&mut desk);
+    }
+
+    #[test]
+    fn hand_to_ear_glyph_and_book_dialogue_log_pagination_and_scrunch() {
+        assert_eq!(glyph::ALL.len(), 40);
+        assert!(glyph::ALL.iter().any(|(name, _)| *name == "hand_to_ear"));
+
+        let mut desk = Desk::new().with_layout(LayoutStyle::Stack);
+        let fuel = desk.gauge(DialGauge::percent("Fuel", Var::new(72.0)));
+        let cabin = desk.cabin(CabinProgress::new("Cabin", Var::new(0.65)));
+        let what_id = desk.add_what_button();
+
+        let vp = Vec2::new(820.0, 500.0);
+        let _ = desk.frame(vp, 0.05, &[]);
+
+        for i in 0..14 {
+            desk.bubbles.set_clock(10.0 + i as f64 * 12.0);
+            if i % 2 == 0 {
+                let _ = desk.say(&fuel, format!("Line pressure reading #{i} held steady at 4.2 bar."));
+            } else {
+                let _ = desk.think(&cabin, format!("Course #{i} notched cleanly into the gable wall."));
+            }
+            let _ = desk.frame(vp, 0.05, &[]);
+        }
+        assert_eq!(desk.dialogue_log().len(), 14);
+
+        let r_what = desk.main.placements()[what_id.index()].rect;
+        let dl_wide = desk.frame(vp, 0.05, &[Event::PointerDown(r_what.center())]);
+        assert!(desk.is_dialogue_log_open());
+        assert!(!dl_wide.vertices.is_empty());
+
+        let _ = desk.frame(vp, 0.05, &[Event::Key(Key::Left)]);
+        let _ = desk.frame(vp, 0.05, &[Event::Key(Key::Right)]);
+        let dl_narrow = desk.frame(Vec2::new(340.0, 280.0), 0.05, &[]);
+        assert!(!dl_narrow.vertices.is_empty());
+
+        let _ = desk.frame(vp, 0.05, &[Event::Key(Key::Escape)]);
+        assert!(!desk.is_dialogue_log_open());
+    }
+
+    #[test]
+    fn star_menu_shows_up_to_three_recent_messages_within_24h_for_speaker() {
+        let mut desk = Desk::new().with_layout(LayoutStyle::Stack);
+        let gauge = desk.gauge(DialGauge::percent("Pressure", Var::new(62.0)));
+        let other = desk.gauge(DialGauge::temperature("Boiler", Var::new(84.0)));
+        let vp = Vec2::new(720.0, 460.0);
+        let _ = desk.frame(vp, 0.05, &[]);
+
+        desk.bubbles.set_clock(10.0);
+        let _ = desk.say(&gauge, "Yesterday's warm-up check.");
+        let _ = desk.frame(vp, 0.05, &[]);
+
+        let base = 90_000.0;
+        desk.bubbles.set_clock(base - 3600.0 * 2.0);
+        let _ = desk.say(&gauge, "First recent check (dropped by 3-cap).");
+        let _ = desk.frame(vp, 0.05, &[]);
+
+        desk.bubbles.set_clock(base - 240.0);
+        let _ = desk.say(&gauge, "Valve A trimmed down 3%.");
+        let _ = desk.say(&other, "Boiler unrelated chatter.");
+        let _ = desk.frame(vp, 0.05, &[]);
+
+        desk.bubbles.set_clock(base - 45.0);
+        let _ = desk.think(&gauge, "Line steady near 62%.");
+        let _ = desk.frame(vp, 0.05, &[]);
+
+        desk.bubbles.set_clock(base - 12.0);
+        let _ = desk.say(&gauge, "All clear on main manifold.");
+        let _ = desk.frame(vp, 0.05, &[]);
+
+        desk.bubbles.set_clock(base);
+        let _ = desk.frame(vp, 0.05, &[]);
+        let r_gauge = desk.main.placements()[gauge.id().index()].rect;
+        let dl = desk.frame(vp, 0.05, &[Event::PointerDown(r_gauge.center())]);
+        assert!(desk.radial.is_open());
+        assert!(!dl.vertices.is_empty());
+
+        let notes = desk.radial_context_notes();
+        assert_eq!(notes.len(), 3, "should keep only the 3 newest messages within 24h");
+        assert_eq!(notes[0].0, "4m");
+        assert_eq!(notes[0].1, "Valve A trimmed down 3%.");
+        assert_eq!(notes[1].0, "45s");
+        assert_eq!(notes[1].1, "Line steady near 62%.");
+        assert_eq!(notes[2].0, "12s");
+        assert_eq!(notes[2].1, "All clear on main manifold.");
+
+        let _ = desk.frame(vp, 0.05, &[Event::Key(Key::Escape)]);
+        assert!(!desk.radial.is_open());
+        assert!(desk.radial_context_notes().is_empty());
+    }
+
+
+
+    #[test]
+    fn dialogue_logbook_saves_txt_and_exports_as_book() {
+        let dir = std::env::temp_dir().join(format!("paperpulp-dl-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut desk = Desk::new().with_layout(LayoutStyle::Stack);
+        desk.set_dialogue_save_dir(&dir);
+        let boiler = desk.gauge(DialGauge::temperature("Boiler", Var::new(82.0)));
+        let what_id = desk.add_what_button();
+        let vp = Vec2::new(920.0, 520.0);
+        let _ = desk.frame(vp, 0.05, &[]);
+
+        desk.bubbles.set_clock(15.0);
+        let _ = desk.say(&boiler, "Manifold nominal at 82 C.");
+        let _ = desk.frame(vp, 0.05, &[]);
+
+        // Export directly as a standalone Book for debug / review
+        let exported_book = desk.dialogue_log_book("Event Log");
+        assert!(exported_book.text_var().get().contains("Manifold nominal at 82 C."));
+
+        // Open the hand-to-ear dialogue logbook, click Save, press Enter to write .txt
+        let r_what = desk.main.placements()[what_id.index()].rect;
+        let _ = desk.frame(vp, 0.05, &[Event::PointerDown(r_what.center())]);
+        assert!(desk.is_dialogue_log_open());
+
+        let card = crate::widgets::what::DialogueSheet::card_rect(vp);
+        let close_x = card.right() - 28.0;
+        let clear_x = close_x - 46.0;
+        let copy_x = clear_x - 44.0;
+        let save_x = copy_x - 44.0;
+        let save_center = Vec2::new(save_x + 20.0, card.y + 17.0);
+        let dl_prompt = desk.frame(vp, 0.05, &[Event::PointerDown(save_center)]);
+        assert!(!dl_prompt.vertices.is_empty());
+
+        let _ = desk.frame(vp, 0.05, &[Event::Key(Key::Enter)]);
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("save dir")
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(files.len(), 1);
+        let body = std::fs::read_to_string(files[0].path()).expect("read log");
+        assert!(body.contains("Boiler: Manifold nominal at 82 C."));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

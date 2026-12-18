@@ -25,17 +25,18 @@ pub fn note_change() {
 #[derive(Debug)]
 pub struct Var<T: Copy + PartialEq> {
     inner: Rc<Cell<T>>,
+    writes: Rc<Cell<u64>>,
 }
 
 impl<T: Copy + PartialEq> Clone for Var<T> {
     fn clone(&self) -> Self {
-        Self { inner: Rc::clone(&self.inner) }
+        Self { inner: Rc::clone(&self.inner), writes: Rc::clone(&self.writes) }
     }
 }
 
 impl<T: Copy + PartialEq> Var<T> {
     pub fn new(initial: T) -> Self {
-        Self { inner: Rc::new(Cell::new(initial)) }
+        Self { inner: Rc::new(Cell::new(initial)), writes: Rc::new(Cell::new(0)) }
     }
 
     #[inline]
@@ -43,9 +44,22 @@ impl<T: Copy + PartialEq> Var<T> {
         self.inner.get()
     }
 
+    /// Monotonic count of `set` / `touch` calls (even when repeating the same value, so stale-timers know a sensor checked in).
+    #[inline]
+    pub fn writes(&self) -> u64 {
+        self.writes.get()
+    }
+
+    /// Mark the reading fresh without changing its value (resets stale-signal timers on gauges).
+    #[inline]
+    pub fn touch(&self) {
+        self.writes.set(self.writes.get().wrapping_add(1));
+    }
+
     /// Set the value; a real change wakes the desk (see `changes`).
     #[inline]
     pub fn set(&self, value: T) {
+        self.writes.set(self.writes.get().wrapping_add(1));
         if self.inner.get() != value {
             self.inner.set(value);
             note_change();
@@ -56,6 +70,7 @@ impl<T: Copy + PartialEq> Var<T> {
     /// (a running stopwatch). Others still see the new value on their next frame.
     #[inline]
     pub fn set_quiet(&self, value: T) {
+        self.writes.set(self.writes.get().wrapping_add(1));
         self.inner.set(value);
     }
 

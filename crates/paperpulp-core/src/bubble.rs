@@ -119,6 +119,226 @@ pub enum BubbleKind {
     Thought,
 }
 
+/// Maximum number of dialogue entries retained in the `WHAT?` history log.
+const MAX_DIALOGUE_LOG: usize = 200;
+
+/// One logged dialogue event recorded whenever a piece speaks, thinks, or asks.
+/// Retained even after the bubble fades out (default 6 s) so the user can review it via `WHAT?`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DialogueEntry {
+    pub seq: u64,
+    pub speaker: Speaker,
+    pub speaker_name: String,
+    pub kind: BubbleKind,
+    pub text: String,
+    pub at_secs: f64,
+    pub is_question: bool,
+}
+
+/// Thread-safe, cloneable handle to the desk's chronological dialogue history.
+#[derive(Clone, Default)]
+pub struct DialogueLog {
+    inner: Arc<Mutex<Vec<DialogueEntry>>>,
+}
+
+impl std::fmt::Debug for DialogueLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self.len();
+        write!(f, "DialogueLog({n} entries)")
+    }
+}
+
+impl DialogueLog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Snapshot of all logged dialogue events in chronological order (oldest first).
+    pub fn entries(&self) -> Vec<DialogueEntry> {
+        self.inner.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().map(|v| v.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut v) = self.inner.lock() {
+            v.clear();
+        }
+        crate::var::note_change();
+    }
+
+    /// Up to `limit` most recent dialogue entries spoken by `speaker` within `max_age_secs` of `now_secs`,
+    /// returned in chronological order (oldest first of the recent slice).
+    /// When `speaker` is `Speaker::Piece(id)`, spots on that same piece (`Speaker::Spot(id, _)`) match too.
+    pub fn recent_for_speaker(
+        &self,
+        speaker: Speaker,
+        now_secs: f64,
+        max_age_secs: f64,
+        limit: usize,
+    ) -> Vec<DialogueEntry> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let matches_speaker = |other: Speaker| -> bool {
+            if other == speaker {
+                return true;
+            }
+            match (speaker, other) {
+                (Speaker::Piece(a), Speaker::Spot(b, _)) | (Speaker::Spot(a, _), Speaker::Piece(b)) => a == b,
+                (Speaker::Spot(a, _), Speaker::Spot(b, _)) => a == b,
+                _ => false,
+            }
+        };
+        let Ok(v) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let mut out: Vec<DialogueEntry> = v
+            .iter()
+            .filter(|e| {
+                if !matches_speaker(e.speaker) {
+                    return false;
+                }
+                let age = if e.at_secs < 0.0 {
+                    0.0
+                } else {
+                    (now_secs - e.at_secs).max(0.0)
+                };
+                age <= max_age_secs
+            })
+            .cloned()
+            .collect();
+        if out.len() > limit {
+            let drop_n = out.len() - limit;
+            out.drain(0..drop_n);
+        }
+        out
+    }
+
+    /// Plain-text transcript suitable for copying to the clipboard.
+    pub fn format_transcript(&self) -> String {
+        let entries = self.entries();
+        if entries.is_empty() {
+            return String::from("(No dialogue recorded)");
+        }
+        let mut out = String::new();
+        for e in entries {
+            let secs = e.at_secs.max(0.0).round() as u64;
+            let mm = secs / 60;
+            let ss = secs % 60;
+            let who = if e.speaker_name.is_empty() { "Desk" } else { e.speaker_name.as_str() };
+            let tag = match (e.kind, e.is_question) {
+                (BubbleKind::Thought, _) => " (thought)",
+                (BubbleKind::Speech, true) => " (asked)",
+                (BubbleKind::Speech, false) => "",
+            };
+            out.push_str(&format!("[{:02}:{:02}] {}{}: {}
+", mm, ss, who, tag, e.text));
+        }
+        out
+    }
+
+    /// Snapshot the chronological dialogue log into a standalone readable/saveable [`Book`].
+    pub fn to_book(&self, title: impl Into<String>) -> crate::widgets::Book {
+        crate::widgets::Book::new(title, self.format_transcript())
+    }
+
+    pub(crate) fn record(&self, entry: DialogueEntry) {
+        if let Ok(mut v) = self.inner.lock() {
+            if let Some(existing) = v.iter_mut().find(|e| e.seq == entry.seq && entry.seq != 0) {
+                existing.text = entry.text;
+                existing.is_question |= entry.is_question;
+                if existing.speaker_name.is_empty() && !entry.speaker_name.is_empty() {
+                    existing.speaker_name = entry.speaker_name;
+                }
+            } else {
+                v.push(entry);
+                if v.len() > MAX_DIALOGUE_LOG {
+                    let drop_n = v.len() - MAX_DIALOGUE_LOG;
+                    v.drain(0..drop_n);
+                }
+            }
+        }
+        crate::var::note_change();
+    }
+
+    pub(crate) fn update_text(&self, seq: u64, text: &str) {
+        if seq == 0 {
+            return;
+        }
+        if let Ok(mut v) = self.inner.lock() {
+            if let Some(e) = v.iter_mut().find(|e| e.seq == seq) {
+                e.text = text.to_string();
+            }
+        }
+        crate::var::note_change();
+    }
+
+    pub(crate) fn mark_question(&self, seq: u64) {
+        if seq == 0 {
+            return;
+        }
+        if let Ok(mut v) = self.inner.lock() {
+            if let Some(e) = v.iter_mut().find(|e| e.seq == seq) {
+                e.is_question = true;
+            }
+        }
+        crate::var::note_change();
+    }
+
+    pub(crate) fn fill_metadata(&self, seq: u64, speaker_name: &str, at_secs: f64) {
+        if seq == 0 {
+            return;
+        }
+        if let Ok(mut v) = self.inner.lock() {
+            if let Some(e) = v.iter_mut().find(|e| e.seq == seq) {
+                if e.speaker_name.is_empty() && !speaker_name.is_empty() {
+                    e.speaker_name = speaker_name.to_string();
+                }
+                if e.at_secs == 0.0 && at_secs > 0.0 {
+                    e.at_secs = at_secs;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn resolve_missing_names(&self, mut resolver: impl FnMut(Speaker) -> String, now_secs: f64) {
+        if let Ok(mut v) = self.inner.lock() {
+            for e in v.iter_mut() {
+                if e.speaker_name.is_empty() {
+                    let name = resolver(e.speaker);
+                    if !name.is_empty() {
+                        e.speaker_name = name;
+                    }
+                }
+                if e.at_secs < 0.0 {
+                    e.at_secs = now_secs;
+                }
+            }
+        }
+    }
+}
+
+/// Compact relative-age label for recent dialogue slips (e.g. `"now"`, `"14s"`, `"4m"`, `"2h"`).
+pub fn format_age(age_secs: f64) -> String {
+    let s = age_secs.max(0.0).round() as u64;
+    if s < 2 {
+        String::from("now")
+    } else if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m", s / 60)
+    } else {
+        format!("{}h", s / 3600)
+    }
+}
+
 /// How a bubble ended, as reported back to the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
@@ -161,6 +381,7 @@ struct BubbleState {
 pub struct Bubble {
     inner: Arc<Mutex<BubbleState>>,
     waker: Waker,
+    log: DialogueLog,
 }
 
 impl std::fmt::Debug for Bubble {
@@ -196,8 +417,18 @@ impl Bubble {
     /// Pairs are `(label, id)`; the id comes back in `Answer::Choice`. Questions wait for an answer unless
     /// `for_secs` is also given, in which case running out reports `TimedOut`.
     pub fn choices(self, choices: &[(&str, &str)]) -> Self {
-        self.with(|b| b.choices = choices.iter().map(|(l, id)| (l.to_string(), id.to_string())).collect());
+        let seq = self.with(|b| {
+            b.choices = choices.iter().map(|(l, id)| (l.to_string(), id.to_string())).collect();
+            b.seq
+        }).unwrap_or(0);
+        if !choices.is_empty() {
+            self.log.mark_question(seq);
+        }
         self
+    }
+
+    pub(crate) fn seq(&self) -> u64 {
+        self.with(|b| b.seq).unwrap_or(0)
     }
 
     /// How it ended, once it has.
@@ -222,7 +453,11 @@ impl Bubble {
     /// Change the text of a live bubble in place (status lines: "Heating... 45 %" -> "Heating... 60 %").
     pub fn set_text(&self, text: impl Into<String>) {
         let text = text.into();
-        self.with(|b| b.text = text);
+        let seq = self.with(|b| {
+            b.text = text.clone();
+            b.seq
+        }).unwrap_or(0);
+        self.log.update_text(seq, &text);
         self.waker.wake();
     }
 
@@ -310,6 +545,7 @@ struct Snap {
 pub struct Voice {
     shared: Arc<Mutex<Shared>>,
     waker: Waker,
+    log: DialogueLog,
 }
 
 #[derive(Default)]
@@ -323,7 +559,12 @@ struct Shared {
 
 impl Voice {
     fn new(waker: Waker) -> Self {
-        Self { shared: Arc::new(Mutex::new(Shared::default())), waker }
+        Self { shared: Arc::new(Mutex::new(Shared::default())), waker, log: DialogueLog::new() }
+    }
+
+    /// Chronological log of every dialogue event spoken through this voice (survives bubble fade-out).
+    pub fn log(&self) -> DialogueLog {
+        self.log.clone()
     }
 
     fn speak(&self, speaker: Speaker, kind: BubbleKind, text: impl Into<String>) -> Bubble {
@@ -339,24 +580,35 @@ impl Voice {
             return existing.clone();
         }
         sh.seq += 1;
+        let seq = sh.seq;
         let b = Bubble {
             inner: Arc::new(Mutex::new(BubbleState {
                 speaker,
                 kind,
-                text,
+                text: text.clone(),
                 life: Life::Default,
                 choices: Vec::new(),
                 answer: None,
                 shown_at: None,
-                seq: sh.seq,
+                seq,
                 visible: false,
                 truncated: false,
                 expanded: false,
             })),
             waker: self.waker.clone(),
+            log: self.log.clone(),
         };
         sh.pending.push(b.clone());
         drop(sh);
+        self.log.record(DialogueEntry {
+            seq,
+            speaker,
+            speaker_name: String::new(),
+            kind,
+            text,
+            at_secs: -1.0,
+            is_question: false,
+        });
         self.waker.wake();
         b
     }
@@ -378,6 +630,7 @@ impl Voice {
                 expanded: false,
             })),
             waker: self.waker.clone(),
+            log: self.log.clone(),
         }
     }
 
@@ -541,6 +794,7 @@ pub(crate) struct BubbleLayer {
     start: Instant,
     manual_clock: Option<f64>,
     pending_radial: Option<RadialRequest>,
+    pending_radial_speaker: Option<Speaker>,
     press: Option<Press>,
 }
 
@@ -559,6 +813,7 @@ impl BubbleLayer {
             start: Instant::now(),
             manual_clock: None,
             pending_radial: None,
+            pending_radial_speaker: None,
             press: None,
         }
     }
@@ -1043,6 +1298,7 @@ impl BubbleLayer {
         let nodes: Vec<RadialNode> = choices.iter().map(|(label, id)| RadialNode::leaf(label.clone(), id.clone())).collect();
         self.menus.retain(|(b, _)| !Arc::ptr_eq(&b.inner, &bubble.inner));
         self.menus.push((bubble.clone(), var.clone()));
+        self.pending_radial_speaker = bubble.with(|b| b.speaker);
         self.pending_radial = Some(RadialRequest { anchor: at, title, nodes, target: var });
     }
 
@@ -1092,9 +1348,10 @@ impl BubbleLayer {
         true
     }
 
-    /// Radial menu a question bubble asked for this frame.
-    pub fn take_radial_request(&mut self) -> Option<RadialRequest> {
-        self.pending_radial.take()
+    /// Radial menu a question bubble asked for this frame, along with the speaker who asked it.
+    pub fn take_radial_request_with_speaker(&mut self) -> Option<(Option<Speaker>, RadialRequest)> {
+        let sp = self.pending_radial_speaker.take();
+        self.pending_radial.take().map(|r| (sp, r))
     }
 
     /// Rects of balloons currently on screen.

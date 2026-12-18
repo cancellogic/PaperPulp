@@ -120,6 +120,60 @@ impl From<PocketId> for Speaker {
     }
 }
 
+/// Combined handle to a piece on a `Desk`: holds both its `PieceId` (so it can talk via
+/// `desk.say(&handle, ...)` or `desk.ask(&handle, ...)`) AND its live reactive value handle
+/// (`Var<T>`, `PulseVar`, `TextVar`, `SparkVar`, etc., reachable directly via `Deref`).
+#[derive(Clone, Debug)]
+pub struct PieceHandle<T> {
+    pub id: PieceId,
+    pub var: T,
+}
+
+impl<T> PieceHandle<T> {
+    pub fn new(id: PieceId, var: T) -> Self {
+        Self { id, var }
+    }
+
+    pub fn id(&self) -> PieceId {
+        self.id
+    }
+
+    pub fn var(&self) -> &T {
+        &self.var
+    }
+}
+
+impl<T> std::ops::Deref for PieceHandle<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.var
+    }
+}
+
+impl<T> From<PieceHandle<T>> for Speaker {
+    fn from(h: PieceHandle<T>) -> Self {
+        Speaker::Piece(h.id)
+    }
+}
+
+impl<T> From<&PieceHandle<T>> for Speaker {
+    fn from(h: &PieceHandle<T>) -> Self {
+        Speaker::Piece(h.id)
+    }
+}
+
+impl<T> From<(PieceHandle<T>, Spot)> for Speaker {
+    fn from((h, spot): (PieceHandle<T>, Spot)) -> Self {
+        Speaker::Spot(h.id, spot)
+    }
+}
+
+impl<T> From<(&PieceHandle<T>, Spot)> for Speaker {
+    fn from((h, spot): (&PieceHandle<T>, Spot)) -> Self {
+        Speaker::Spot(h.id, spot)
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 pub struct Placement {
     pub rect: Rect,
@@ -273,6 +327,10 @@ impl Accordion {
 
     pub fn is_empty(&self) -> bool {
         self.leaves.is_empty()
+    }
+
+    pub fn title_at(&self, idx: usize) -> Option<&str> {
+        self.leaves.get(idx).map(|l| l.piece.title())
     }
 
     pub fn placements(&self) -> Vec<Placement> {
@@ -799,6 +857,14 @@ impl Accordion {
         self.leaves.iter_mut().find_map(|leaf| leaf.piece.take_radial_request())
     }
 
+    /// First pending radial-menu request along with its leaf index in this accordion.
+    pub fn take_radial_request_indexed(&mut self) -> Option<(usize, RadialRequest)> {
+        self.leaves
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, leaf)| leaf.piece.take_radial_request().map(|r| (i, r)))
+    }
+
     /// Seconds until any leaf needs a frame (0 while a fold is still moving).
     /// Desk-wide sleep time: the nearest any leaf asks for (a folding leaf always wants frames). Per leaf, so a
     /// decorative breath frozen by focus loss can't hide a real request (an alarm's flash edge) from another leaf.
@@ -1196,6 +1262,8 @@ pub struct Desk {
     pub radial: RadialWheel,
     /// Speech and thought bubbles (see `say` / `think` / `voice`).
     pub(crate) bubbles: crate::bubble::BubbleLayer,
+    /// Archival paper transcript overlay toggled by `WhatButton` (`WHAT?`).
+    dialogue_sheet: crate::widgets::what::DialogueSheet,
     /// Cross-thread "please draw a frame" handle (see `waker`).
     waker: crate::wake::Waker,
     /// `var::changes()` as of the last drawn frame.
@@ -1226,6 +1294,7 @@ impl Desk {
             popups: Vec::new(),
             radial: RadialWheel::new(),
             bubbles: crate::bubble::BubbleLayer::new(waker.clone()),
+            dialogue_sheet: crate::widgets::what::DialogueSheet::new(),
             waker,
             popup_rect: Rect::ZERO,
             seen_changes: crate::var::changes(),
@@ -1260,6 +1329,132 @@ impl Desk {
     /// Add a momentary `Button` and get back its live `PulseVar` handle (`take_pressed()`).
     pub fn add_button(&mut self, button: Button) -> PulseVar {
         self.main.add_button(button)
+    }
+
+    /// Add any `BoundPiece` and get back a unified `PieceHandle<Var<T>>` that works as BOTH
+    /// a live reactive `Var<T>` (via `Deref`: `h.get()`, `h.set(...)`) AND a `Speaker`
+    /// (`desk.say(&h, "...")`, `desk.ask(&h, ...)`).
+    pub fn add_handle<P: BoundPiece>(&mut self, piece: P) -> PieceHandle<Var<P::Value>> {
+        let var = piece.var();
+        let id = PieceId(self.main.add(piece));
+        PieceHandle::new(id, var)
+    }
+
+    /// Add a momentary `Button` and get back a unified `PieceHandle<PulseVar>`.
+    pub fn add_button_handle(&mut self, button: Button) -> PieceHandle<PulseVar> {
+        let var = button.var();
+        let id = PieceId(self.main.add(button));
+        PieceHandle::new(id, var)
+    }
+
+    /// Add a `TextInput` and get back a unified `PieceHandle<TextVar>`.
+    pub fn add_text_handle(&mut self, input: TextInput) -> PieceHandle<TextVar> {
+        let var = input.var();
+        let id = PieceId(self.main.add(input));
+        PieceHandle::new(id, var)
+    }
+
+    // ── Beginner-friendly one-liner helpers (each returns a unified `PieceHandle`) ──
+
+    /// Add a `DialGauge` (e.g. `DialGauge::percent("Fuel", 75.0)`) and get its unified handle.
+    pub fn gauge(&mut self, gauge: crate::widgets::DialGauge) -> PieceHandle<Var<f32>> {
+        self.add_handle(gauge)
+    }
+
+    /// Add a `BarMeter` (e.g. `BarMeter::percent("Load", 40.0)`) and get its unified handle.
+    pub fn bar(&mut self, meter: crate::widgets::BarMeter) -> PieceHandle<Var<f32>> {
+        self.add_handle(meter)
+    }
+
+    /// Add a `CabinProgress` blueprint-to-log-cabin progress meter and get its unified handle.
+    pub fn cabin(&mut self, progress: crate::widgets::CabinProgress) -> PieceHandle<Var<f32>> {
+        self.add_handle(progress)
+    }
+
+    /// Add a `DigitalReadout` (LCD or LED tile) and get its unified handle.
+    pub fn readout(&mut self, tile: crate::widgets::DigitalReadout) -> PieceHandle<Var<f32>> {
+        self.add_handle(tile)
+    }
+
+    /// Add a `ToggleSwitch` in one line and get its unified handle.
+    pub fn toggle(&mut self, title: impl Into<String>, initial: bool) -> PieceHandle<Var<bool>> {
+        self.add_handle(crate::widgets::ToggleSwitch::new(title, initial))
+    }
+
+    /// Add a `Button` in one line and get its unified `PieceHandle<PulseVar>`.
+    pub fn button(&mut self, label: impl Into<String>) -> PieceHandle<PulseVar> {
+        self.add_button_handle(Button::new(label))
+    }
+
+    /// Add a multi-position rotary `WaferSwitch` in one line.
+    pub fn wafer(
+        &mut self,
+        title: impl Into<String>,
+        labels: &[&str],
+        initial: usize,
+    ) -> PieceHandle<Var<usize>> {
+        self.add_handle(crate::widgets::WaferSwitch::new(title, labels.iter().copied()).with_initial(initial))
+    }
+
+    /// Add a guarded safety toggle (`GuardSwitch`) in one line.
+    pub fn guard(&mut self, title: impl Into<String>, initial: bool) -> PieceHandle<Var<bool>> {
+        self.add_handle(crate::widgets::GuardSwitch::new(title, initial))
+    }
+
+    /// Add a padlock lockout disconnect (`LockoutSwitch`) in one line.
+    pub fn lockout(&mut self, title: impl Into<String>, initial: bool) -> PieceHandle<Var<bool>> {
+        self.add_handle(crate::widgets::LockoutSwitch::new(title, initial))
+    }
+
+    /// Add a `Sparkline` trend meter in one line and get its unified `PieceHandle<SparkVar>`.
+    pub fn sparkline(
+        &mut self,
+        title: impl Into<String>,
+        window_secs: f64,
+    ) -> PieceHandle<crate::widgets::SparkVar> {
+        let var = crate::widgets::SparkVar::new(256);
+        let id = self.add(crate::widgets::Sparkline::new(title, var.clone()).with_window_secs(window_secs));
+        PieceHandle::new(id, var)
+    }
+
+    /// Chronological log of all speech, thought, and question bubbles spoken on this desk
+    /// (retained even after bubbles fade out after 6 seconds).
+    pub fn dialogue_log(&self) -> crate::bubble::DialogueLog {
+        self.bubbles.voice.log()
+    }
+
+    /// Open the `WHAT?` dialogue history paper sheet over the desk.
+    pub fn open_dialogue_log(&mut self) {
+        self.dialogue_sheet.set_open(true);
+    }
+
+    /// Close the `WHAT?` dialogue history paper sheet.
+    pub fn close_dialogue_log(&mut self) {
+        self.dialogue_sheet.set_open(false);
+    }
+
+    /// Whether the `WHAT?` dialogue history paper sheet is currently open.
+    pub fn is_dialogue_log_open(&self) -> bool {
+        self.dialogue_sheet.is_open()
+    }
+
+    /// Default directory where the dialogue logbook's `Save` prompt writes `.txt` files.
+    pub fn set_dialogue_save_dir(&mut self, dir: impl Into<std::path::PathBuf>) {
+        self.dialogue_sheet.save_dir = Some(dir.into());
+    }
+
+    /// Export the current chronological dialogue log as a standalone readable/saveable [`Book`].
+    pub fn dialogue_log_book(&self, title: impl Into<String>) -> crate::widgets::Book {
+        self.bubbles.voice.log().to_book(title)
+    }
+
+    /// Add a compact stackable hand-to-ear button wired directly to this desk's dialogue logbook.
+    pub fn add_what_button(&mut self) -> PieceId {
+        let btn = crate::widgets::WhatButton::new(
+            self.bubbles.voice.log(),
+            self.dialogue_sheet.open.clone(),
+        );
+        self.add(btn)
     }
 
     /// Add a stackable `RadialTrigger` whose click blooms a tree-structured spoke wheel right beside the pointer.
@@ -1314,18 +1509,44 @@ impl Desk {
     /// (the `PocketId` `add_pocket` returned), or `Speaker::InPocket(pocket, index)`.
     /// Chain `.for_secs(n)`, `.until_clicked()` or `.choices(&[(label, id)])`; keep the handle to read the answer.
     pub fn say(&self, speaker: impl Into<Speaker>, text: impl Into<String>) -> crate::bubble::Bubble {
-        self.bubbles.voice.say(speaker, text)
+        let sp = speaker.into();
+        let b = self.bubbles.voice.say(sp, text);
+        self.bubbles.voice.log().fill_metadata(b.seq(), &self.speaker_name(sp), self.bubbles.now());
+        b
     }
 
     /// `speaker` thinks `text` in a thought bubble (musings, hints, suspicions).
     pub fn think(&self, speaker: impl Into<Speaker>, text: impl Into<String>) -> crate::bubble::Bubble {
-        self.bubbles.voice.think(speaker, text)
+        let sp = speaker.into();
+        let b = self.bubbles.voice.think(sp, text);
+        self.bubbles.voice.log().fill_metadata(b.seq(), &self.speaker_name(sp), self.bubbles.now());
+        b
     }
 
     /// `speaker` asks `text`, offering `choices` as `(label, id)` pairs on a star menu. Read the answer from the
     /// handle (`Answer::Choice(id)`); nothing is ever answered by default.
     pub fn ask(&self, speaker: impl Into<Speaker>, text: impl Into<String>, choices: &[(&str, &str)]) -> crate::bubble::Bubble {
-        self.bubbles.voice.ask(speaker, text, choices)
+        let sp = speaker.into();
+        let b = self.bubbles.voice.ask(sp, text, choices);
+        self.bubbles.voice.log().fill_metadata(b.seq(), &self.speaker_name(sp), self.bubbles.now());
+        b
+    }
+
+    fn speaker_name(&self, speaker: Speaker) -> String {
+        match speaker {
+            Speaker::Piece(id) | Speaker::Spot(id, _) => {
+                self.main.title_at(id.0).unwrap_or("Piece").to_string()
+            }
+            Speaker::Pocket(id) => {
+                self.pockets.get(id.0).map(|p| p.title.clone()).unwrap_or_else(|| String::from("Pocket"))
+            }
+            Speaker::InPocket(id, idx) => self
+                .pockets
+                .get(id.0)
+                .and_then(|p| p.contents.title_at(idx))
+                .unwrap_or("Pocket")
+                .to_string(),
+        }
     }
 
     /// Where `clipboard::copy` sends text: the system clipboard, installed by the host (the desktop host does this
@@ -1352,6 +1573,9 @@ impl Desk {
 
     fn layout_bubbles(&mut self, viewport: Vec2, dt: f32) {
         self.bubbles.step();
+        let now = self.bubbles.now();
+        let log = self.bubbles.voice.log();
+        log.resolve_missing_names(|sp| self.speaker_name(sp), now);
         // Everything a bubble might cover, tagged with who it is (covering a talker costs more).
         let mut obstacles: Vec<(Speaker, Rect)> = self
             .main
@@ -1633,6 +1857,31 @@ impl Desk {
     }
 
     /// Same-frame immediate input -> physics -> layout -> draw pipeline.
+    /// Open the radial wheel and attach up to 3 recent dialogue notes (within the last 24 hours)
+    /// spoken by `speaker`, so the user can glance at what that piece said under its star menu.
+    fn open_radial_with_history(&mut self, speaker: Option<Speaker>, req: RadialRequest, viewport: Vec2) {
+        self.radial.open(req.title, req.anchor, viewport, req.nodes, req.target);
+        if let Some(sp) = speaker {
+            let now = self.bubbles.now();
+            let recent = self.bubbles.voice.log().recent_for_speaker(sp, now, 86_400.0, 3);
+            if !recent.is_empty() {
+                let notes = recent
+                    .into_iter()
+                    .map(|e| {
+                        let age = if e.at_secs < 0.0 { 0.0 } else { (now - e.at_secs).max(0.0) };
+                        (crate::bubble::format_age(age), e.text)
+                    })
+                    .collect();
+                self.radial.set_context_notes(notes);
+            }
+        }
+    }
+
+    /// Recent dialogue notes currently attached beneath the open radial star menu (if any).
+    pub fn radial_context_notes(&self) -> &[(String, String)] {
+        self.radial.context_notes()
+    }
+
     pub fn frame(&mut self, viewport: Vec2, dt: f32, events: &[Event]) -> DrawList {
         self.waker.clear();
         // Notices the app retired since last frame.
@@ -1661,6 +1910,11 @@ impl Desk {
             if self.radial.is_open() && self.radial.input(ev, viewport).consumed {
                 continue;
             }
+            if self.dialogue_sheet.is_open()
+                && self.dialogue_sheet.input(ev, viewport, &self.bubbles.voice.log())
+            {
+                continue;
+            }
             if let Some(p) = self.popups.last_mut() {
                 let t = p.input(ev, self.popup_rect);
                 if p.dismissed {
@@ -1674,8 +1928,8 @@ impl Desk {
             }
             // Bubbles float above the pieces: a press on one, and the moves and release that follow, are the bubble's.
             if self.bubbles.pointer(ev) {
-                if let Some(req) = self.bubbles.take_radial_request() {
-                    self.radial.open(req.title, req.anchor, viewport, req.nodes, req.target);
+                if let Some((sp, req)) = self.bubbles.take_radial_request_with_speaker() {
+                    self.open_radial_with_history(sp, req, viewport);
                 }
                 self.layout_bubbles(viewport, 0.0);
                 continue;
@@ -1697,12 +1951,21 @@ impl Desk {
                 handled = self.focus_key(key);
                 if handled {
                     // A focus key may have asked for a star menu: a piece, a piece in a pocket, or a question bubble.
-                    let mut req = self.main.take_radial_request().or_else(|| self.bubbles.take_radial_request());
-                    for pocket in &mut self.pockets {
-                        req = req.or_else(|| pocket.contents.take_radial_request());
+                    let mut req = self
+                        .main
+                        .take_radial_request_indexed()
+                        .map(|(i, r)| (Some(Speaker::Piece(PieceId(i))), r))
+                        .or_else(|| self.bubbles.take_radial_request_with_speaker());
+                    for (pi, pocket) in self.pockets.iter_mut().enumerate() {
+                        if req.is_none() {
+                            req = pocket
+                                .contents
+                                .take_radial_request_indexed()
+                                .map(|(i, r)| (Some(Speaker::InPocket(PocketId(pi), i)), r));
+                        }
                     }
-                    if let Some(req) = req {
-                        self.radial.open(req.title, req.anchor, viewport, req.nodes, req.target);
+                    if let Some((sp, req)) = req {
+                        self.open_radial_with_history(sp, req, viewport);
                     }
                     self.layout(viewport);
                     continue;
@@ -1743,14 +2006,20 @@ impl Desk {
                 }
             }
             // Same-frame radial launch from any piece that asked (triggers, gauge hub stars, ...):
-            let mut req = self.main.take_radial_request();
-            for pocket in &mut self.pockets {
+            let mut req = self
+                .main
+                .take_radial_request_indexed()
+                .map(|(i, r)| (Some(Speaker::Piece(PieceId(i))), r));
+            for (pi, pocket) in self.pockets.iter_mut().enumerate() {
                 if req.is_none() {
-                    req = pocket.contents.take_radial_request();
+                    req = pocket
+                        .contents
+                        .take_radial_request_indexed()
+                        .map(|(i, r)| (Some(Speaker::InPocket(PocketId(pi), i)), r));
                 }
             }
-            if let Some(req) = req {
-                self.radial.open(req.title, req.anchor, viewport, req.nodes, req.target);
+            if let Some((sp, req)) = req {
+                self.open_radial_with_history(sp, req, viewport);
             }
             self.layout(viewport);
         }
@@ -1763,6 +2032,7 @@ impl Desk {
         }
         self.main.step(dt);
         self.radial.step(dt);
+        self.dialogue_sheet.step(dt);
         self.layout(viewport);
         self.layout_bubbles(viewport, dt);
         self.radial.fit_to_viewport(viewport);
@@ -1792,6 +2062,7 @@ impl Desk {
         if let Some((r, bubble)) = ring {
             c_focus_ring(&mut canvas, r, if bubble { 9.0 } else { self.theme.radius }, self.theme.accent);
         }
+        self.dialogue_sheet.draw(&mut canvas, viewport, &self.theme, &self.bubbles.voice.log());
         self.radial.draw(&mut canvas, viewport, &self.theme);
         // Everything that changed before this point is on screen now.
         self.seen_changes = crate::var::changes();
@@ -1815,7 +2086,9 @@ impl Desk {
         if self.popups.iter().any(|p| !p.dismissed && !p.slide.is_settled()) {
             wait = 0.0;
         }
-        wait.min(self.radial.next_frame_in()).min(self.bubbles.next_frame_in())
+        wait.min(self.radial.next_frame_in())
+            .min(self.bubbles.next_frame_in())
+            .min(self.dialogue_sheet.next_frame_in())
     }
 
     /// Returns all active primary + popup rectangles for automated non-overlap verification.

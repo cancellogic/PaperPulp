@@ -19,6 +19,7 @@ pub struct Button {
     pub color: Option<Var<[f32; 3]>>,
     pub glyph: Option<GlyphFn>,
     pulse: PulseVar,
+    on_click: Option<Box<dyn FnMut()>>,
     t: f32,
 }
 
@@ -31,6 +32,7 @@ impl Button {
             color: None,
             glyph: None,
             pulse: PulseVar::new(),
+            on_click: None,
             t: 0.0,
         }
     }
@@ -54,6 +56,12 @@ impl Button {
     /// Attach an existing `PulseVar` handle so multiple callers can share it.
     pub fn with_var(mut self, pulse: PulseVar) -> Self {
         self.pulse = pulse;
+        self
+    }
+
+    /// Optional callback fired whenever the button is clicked (or activated via keyboard).
+    pub fn on_click(mut self, f: impl FnMut() + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
         self
     }
 
@@ -113,6 +121,9 @@ impl Piece for Button {
                 self.pressed = true;
                 self.flash.trigger();
                 self.pulse.trigger();
+                if let Some(cb) = &mut self.on_click {
+                    cb();
+                }
                 Touch::CHANGED
             }
             Event::PointerUp(_) if self.pressed => {

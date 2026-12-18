@@ -68,6 +68,12 @@ impl Notebook {
         self.text.clone()
     }
 
+    /// Directory where `Save .txt` writes exported notes (defaults to current working directory).
+    pub fn with_save_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.r.save_dir = Some(dir.into());
+        self
+    }
+
     /// The page the reader is on (0-based). Set it to jump.
     pub fn page_var(&self) -> Var<usize> {
         self.r.page.clone()
@@ -172,6 +178,22 @@ impl Notebook {
     }
 
     fn act(&mut self, leaf: Leaf) {
+        match leaf {
+            Leaf::CopyPage => {
+                let text = self.pages.borrow().page_text(self.r.shown());
+                self.r.start_copy(text, "page");
+                return;
+            }
+            Leaf::CopyAll => {
+                self.r.start_copy(self.text.get(), "notes");
+                return;
+            }
+            Leaf::Save => {
+                self.r.open_save(&self.title);
+                return;
+            }
+            _ => {}
+        }
         if self.r.apply(leaf) {
             self.closed = true;
         }
@@ -197,7 +219,7 @@ impl Piece for Notebook {
     }
 
     fn wants_keyboard(&self) -> bool {
-        self.r.engaged
+        self.r.engaged || self.r.save_sheet.is_some()
     }
 
     fn take_radial_request(&mut self) -> Option<RadialRequest> {
@@ -206,6 +228,12 @@ impl Piece for Notebook {
 
     fn input(&mut self, ev: &Event, rect: Rect, fold: Fold) -> Touch {
         let open = matches!(fold, Fold::Open | Fold::Compact);
+        if open {
+            let txt = self.text.get();
+            if let Some(t) = self.r.handle_save_input(ev, rect, &self.title, &txt) {
+                return t;
+            }
+        }
         match *ev {
             Event::PointerDown(at) => {
                 if !rect.contains(at) {
@@ -304,7 +332,12 @@ impl Piece for Notebook {
                 self.r.after_prepare(self.pages.borrow().count());
                 self.pages.borrow_mut().set_scale(s);
                 let (p, count) = (self.r.shown(), self.r.count.get());
-                c.text(FontRole::Mono, &format!("{} / {}", p + 1, count), Vec2::new(rect.right() - 30.0, rect.y + 15.0), 9.5, theme.ink_muted, Align::Right);
+                let folio = match &self.r.stamp {
+                    Some((msg, _)) => msg.clone(),
+                    None => format!("{} / {}", p + 1, count),
+                };
+                let folio_col = if self.r.stamp.is_some() { theme.brass } else { theme.ink_muted };
+                c.text(FontRole::Mono, &folio, Vec2::new(rect.right() - 30.0, rect.y + 15.0), 9.5, folio_col, Align::Right);
                 menu_star(c, Self::star_at(rect), theme.ink);
                 match self.r.flip {
                     Some(f) => {

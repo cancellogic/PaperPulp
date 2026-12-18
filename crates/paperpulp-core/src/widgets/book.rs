@@ -31,7 +31,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use lyon::math::point;
+use lyon::path::Path;
+use lyon::tessellation::FillRule;
+
 use crate::canvas::{capture, Canvas, Snapshot};
+use crate::prefs::BookmarkStore;
 use crate::geom::{Rect, Vec2};
 use crate::pages::{draw_lines, menu_star, squash_x, Leaf, PageText, Pages, Reader, ReadingDirection};
 use crate::piece::{Event, Fold, Key, Piece, Theme, Touch};
@@ -55,11 +60,22 @@ static NEXT_BOOK: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Default)]
 pub struct Shelf {
     out: Rc<Cell<u64>>,
+    bookmarks: Option<BookmarkStore>,
 }
 
 impl Shelf {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach a bookmark store (e.g. `BookmarkStore::user_app("my-app")`) shared by every book on this shelf.
+    pub fn with_bookmarks(mut self, store: BookmarkStore) -> Self {
+        self.bookmarks = Some(store);
+        self
+    }
+
+    pub fn bookmarks(&self) -> Option<&BookmarkStore> {
+        self.bookmarks.as_ref()
     }
 
     /// Put whatever book is out back on the shelf.
@@ -83,6 +99,12 @@ pub struct Book {
     /// Closed with the star menu (books without a shelf; a shelf tracks its own).
     closed: bool,
     r: Reader,
+    /// Last page/spread open before this book was closed (clickable silk ribbon target).
+    bookmark: Option<usize>,
+    /// Optional user-isolated, app-specific bookmark store for persistence across runs.
+    bookmarks: Option<BookmarkStore>,
+    /// Tracks whether this book was out on the previous step so shelf-replacement saves its bookmark.
+    was_out: bool,
     pages: RefCell<Pages>,
     spine_title: RefCell<Option<(u32, Snapshot)>>,
 }
@@ -98,6 +120,9 @@ impl Book {
             shelf: None,
             closed: false,
             r: Reader::default(),
+            bookmark: None,
+            bookmarks: None,
+            was_out: true,
             pages: RefCell::new(Pages::default()),
             spine_title: RefCell::new(None),
         }
@@ -130,9 +155,133 @@ impl Book {
     }
 
     /// Stand this book on `shelf`: it starts as a spine and only one book on the shelf is open at a time.
+    /// Automatically inherits any `BookmarkStore` attached to `shelf`.
     pub fn on_shelf(mut self, shelf: &Shelf) -> Self {
         self.shelf = Some(shelf.clone());
+        self.was_out = false;
+        if self.bookmarks.is_none() {
+            if let Some(store) = &shelf.bookmarks {
+                self.bookmark = store.get(&self.title);
+                self.bookmarks = Some(store.clone());
+            }
+        }
         self
+    }
+
+    /// Attach a bookmark store (e.g. `BookmarkStore::user_app("my-app")`) to persist this book's
+    /// last-closed spread in a user-isolated, app-specific preference file across runs.
+    pub fn with_bookmarks(mut self, store: BookmarkStore) -> Self {
+        self.bookmark = store.get(&self.title);
+        self.bookmarks = Some(store);
+        self
+    }
+
+    /// Directory where `Save .txt` writes exported book text (defaults to current working directory).
+    pub fn with_save_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.r.save_dir = Some(dir.into());
+        self
+    }
+
+    /// Last-closed page index remembered for this book's silk ribbon bookmark, if any.
+    pub fn bookmark(&self) -> Option<usize> {
+        self.bookmark
+    }
+
+    /// Explicitly place the silk ribbon bookmark on `page` (0-based) and persist if a store is attached.
+    pub fn set_bookmark(&mut self, page: usize) {
+        self.bookmark = Some(page);
+        if let Some(store) = &self.bookmarks {
+            store.set(&self.title, page);
+        }
+    }
+
+    fn record_close_bookmark(&mut self) {
+        let p = self.r.shown();
+        self.bookmark = Some(p);
+        if let Some(store) = &self.bookmarks {
+            store.set(&self.title, p);
+        }
+    }
+
+    fn jump_to_bookmark(&mut self) -> bool {
+        let Some(bm) = self.bookmark else { return false };
+        let last = self.r.count.get().saturating_sub(1);
+        let target = bm.min(last);
+        let aligned = if self.r.two_up.get() { target & !1 } else { target };
+        self.r.page.set(aligned);
+        self.r.flip = None;
+        self.r.stamp = Some((format!("Bookmark · p. {}", aligned + 1), 2.4));
+        true
+    }
+
+    /// Clickable hit rectangle for the small silk ribbon bookmark peeking out at the bottom of the spine/hinge.
+    pub(crate) fn bookmark_rect(&self, rect: Rect, fold: Fold) -> Option<Rect> {
+        self.bookmark?;
+        let area = Self::page_area(rect);
+        let (rx, bottom) = match fold {
+            Fold::Open => {
+                let (_, first, second) = self.spread(area);
+                let spine = first.right().min(second.right());
+                (spine, first.bottom())
+            }
+            Fold::Compact => {
+                let (_, page) = Self::single(area);
+                (self.hinge_x(page), page.bottom())
+            }
+            _ => return None,
+        };
+        Some(Rect::new(rx - 12.0, bottom - 12.0, 24.0, 26.0))
+    }
+
+    fn draw_ribbon(&self, c: &mut dyn Canvas, spine_x: f32, bottom_y: f32) {
+        let Some(bm) = self.bookmark else { return };
+        let last = self.r.count.get().saturating_sub(1);
+        let target = bm.min(last);
+        let aligned = if self.r.two_up.get() { target & !1 } else { target };
+        let away = self.r.shown() != aligned;
+
+        let half_w = if away { 5.8 } else { 4.6 };
+        let top_y = bottom_y - if away { 18.0 } else { 13.0 };
+        let tip_y = bottom_y + if away { 8.0 } else { 5.5 };
+        let notch_y = tip_y - 4.2;
+
+        // Soft shadow behind the silk ribbon
+        let mut sh = Path::builder();
+        sh.begin(point(spine_x - half_w + 1.0, top_y + 1.0));
+        sh.line_to(point(spine_x + half_w + 1.0, top_y + 1.0));
+        sh.line_to(point(spine_x + half_w + 1.0, tip_y + 1.0));
+        sh.line_to(point(spine_x + 1.0, notch_y + 1.0));
+        sh.line_to(point(spine_x - half_w + 1.0, tip_y + 1.0));
+        sh.end(true);
+        c.fill_path(&sh.build(), FillRule::NonZero, [0.04, 0.03, 0.03, 0.28]);
+
+        // Crimson silk ribbon (brighter when away from bookmarked spread to subtly invite a click!)
+        let silk = if away {
+            [0.80, 0.16, 0.18, 1.0]
+        } else {
+            [0.54, 0.14, 0.16, 0.90]
+        };
+        let mut rib = Path::builder();
+        rib.begin(point(spine_x - half_w, top_y));
+        rib.line_to(point(spine_x + half_w, top_y));
+        rib.line_to(point(spine_x + half_w, tip_y));
+        rib.line_to(point(spine_x, notch_y));
+        rib.line_to(point(spine_x - half_w, tip_y));
+        rib.end(true);
+        let rib_p = rib.build();
+        c.fill_path(&rib_p, FillRule::NonZero, silk);
+        c.stroke_path(
+            &rib_p,
+            0.9,
+            if away { [0.95, 0.78, 0.36, 0.90] } else { [0.34, 0.08, 0.09, 0.85] },
+        );
+        // Delicate gold center stitch along the silk ribbon
+        c.stroke_line(
+            Vec2::new(spine_x, top_y + 2.0),
+            Vec2::new(spine_x, notch_y - 1.5),
+            0.85,
+            [0.95, 0.80, 0.42, if away { 0.88 } else { 0.48 }],
+        );
     }
 
     fn is_out(&self) -> bool {
@@ -149,7 +298,35 @@ impl Book {
 
     /// Apply a reader action; Close puts the book back on its shelf (or folds it, without one).
     fn act(&mut self, leaf: Leaf) {
+        match leaf {
+            Leaf::CopyPage => {
+                let p = self.r.shown();
+                let pages = self.pages.borrow();
+                let mut text = pages.page_text(p);
+                if self.r.two_up.get() {
+                    let second = pages.page_text(p + 1);
+                    if !second.trim().is_empty() {
+                        if !text.is_empty() {
+                            text.push_str("\n\n");
+                        }
+                        text.push_str(&second);
+                    }
+                }
+                self.r.start_copy(text, "page");
+                return;
+            }
+            Leaf::CopyAll => {
+                self.r.start_copy(self.text.get(), "book");
+                return;
+            }
+            Leaf::Save => {
+                self.r.open_save(&self.title);
+                return;
+            }
+            _ => {}
+        }
         if self.r.apply(leaf) {
+            self.record_close_bookmark();
             match &self.shelf {
                 Some(s) if s.out.get() == self.id => s.put_back(),
                 Some(_) => {}
@@ -245,6 +422,7 @@ impl Book {
         let h = first.h;
         c.fill_rect(Rect::new(spine - 5.0, first.y, 10.0, h), [GUTTER[0], GUTTER[1], GUTTER[2], 0.07]);
         c.fill_rect(Rect::new(spine - 1.0, first.y, 2.0, h), GUTTER);
+        self.draw_ribbon(c, spine, first.bottom());
     }
 
     fn draw_single(&self, c: &mut dyn Canvas, page: Rect) {
@@ -262,6 +440,7 @@ impl Book {
             _ => self.draw_page(c, p, page, &|p| p),
         }
         c.fill_rect(Rect::new(hinge - 1.0, page.y, 2.0, page.h), GUTTER);
+        self.draw_ribbon(c, hinge, page.bottom());
     }
 
     fn draw_spine(&self, c: &mut dyn Canvas, rect: Rect, theme: &Theme) {
@@ -275,6 +454,20 @@ impl Book {
         // Bands near the head and foot, like a cloth binding.
         for y in [rect.y + 7.0, rect.bottom() - 9.0] {
             c.fill_rect(Rect::new(rect.x + 3.0, y, (rect.w - 6.0).max(1.0), 2.0), [PAPER[0], PAPER[1], PAPER[2], 0.45]);
+        }
+        // Small crimson silk bookmark tail peeking from the foot of a closed book that holds a bookmark
+        if self.bookmark.is_some() && rect.w >= 14.0 && rect.h >= 24.0 {
+            let cx = rect.center().x;
+            let y0 = rect.bottom() - 8.5;
+            let y1 = rect.bottom() - 1.2;
+            let mut tail = Path::builder();
+            tail.begin(point(cx - 3.0, y0));
+            tail.line_to(point(cx + 3.0, y0));
+            tail.line_to(point(cx + 3.0, y1));
+            tail.line_to(point(cx, y1 - 2.2));
+            tail.line_to(point(cx - 3.0, y1));
+            tail.end(true);
+            c.fill_path(&tail.build(), FillRule::NonZero, [0.78, 0.16, 0.18, 1.0]);
         }
         // The title, drawn once flat and replayed a quarter turn clockwise so it reads top to bottom.
         let size = (rect.w * 0.42).clamp(7.0, 12.0);
@@ -322,7 +515,7 @@ impl Piece for Book {
     }
 
     fn wants_keyboard(&self) -> bool {
-        self.r.engaged
+        self.r.engaged || self.r.save_sheet.is_some()
     }
 
     fn take_radial_request(&mut self) -> Option<RadialRequest> {
@@ -331,6 +524,12 @@ impl Piece for Book {
 
     fn input(&mut self, ev: &Event, rect: Rect, fold: Fold) -> Touch {
         let open = matches!(fold, Fold::Open | Fold::Compact);
+        if open {
+            let txt = self.text.get();
+            if let Some(t) = self.r.handle_save_input(ev, rect, &self.title, &txt) {
+                return t;
+            }
+        }
         match *ev {
             Event::PointerDown(at) => {
                 if !rect.contains(at) {
@@ -348,6 +547,12 @@ impl Piece for Book {
                 }
                 if at.y < rect.y + 26.0 {
                     return Touch::CHANGED; // the title strip engages without turning
+                }
+                // Clicking the small silk bookmark ribbon flips straight to the last-closed spread.
+                if let Some(bm_r) = self.bookmark_rect(rect, fold) {
+                    if bm_r.contains(at) && self.jump_to_bookmark() {
+                        return Touch::CHANGED;
+                    }
                 }
                 // Later pages lie toward the reading-second side.
                 let toward_second = (at.x > Self::page_area(rect).center().x) == (self.reading == ReadingDirection::Ltr);
@@ -383,8 +588,13 @@ impl Piece for Book {
             self.act(leaf);
         }
         self.r.step(dt);
-        // A shelf-mate was taken down: this one went back, so let go of the keyboard too.
-        if !self.is_out() {
+        // A shelf-mate was taken down: this one went back, so save its bookmark and let go of the keyboard.
+        let out_now = self.is_out();
+        if self.was_out && !out_now {
+            self.record_close_bookmark();
+        }
+        self.was_out = out_now;
+        if !out_now {
             self.r.engaged = false;
         }
     }
@@ -410,8 +620,12 @@ impl Piece for Book {
                 self.r.two_up.set(fold == Fold::Open);
                 self.pages.borrow_mut().prepare(c, || self.text.get(), self.text.version(), PAPER_SIZE, &self.r.style(TEXT));
                 self.r.after_prepare(self.pages.borrow().count());
-                let folio = format!("{} / {}", self.r.page.get().min(self.r.count.get() - 1) + 1, self.r.count.get());
-                c.text(FontRole::Mono, &folio, Vec2::new(rect.right() - 30.0, rect.y + 15.0), 9.5, theme.ink_muted, Align::Right);
+                let folio = match &self.r.stamp {
+                    Some((msg, _)) => msg.clone(),
+                    None => format!("{} / {}", self.r.page.get().min(self.r.count.get() - 1) + 1, self.r.count.get()),
+                };
+                let folio_col = if self.r.stamp.is_some() { theme.brass } else { theme.ink_muted };
+                c.text(FontRole::Mono, &folio, Vec2::new(rect.right() - 30.0, rect.y + 15.0), 9.5, folio_col, Align::Right);
                 menu_star(c, Self::star_at(rect), theme.ink);
                 let area = Self::page_area(rect);
                 if fold == Fold::Open {
@@ -423,6 +637,7 @@ impl Piece for Book {
                     self.pages.borrow_mut().set_scale(scale);
                     self.draw_single(c, page);
                 }
+                self.r.draw_save(c, rect, theme);
             }
         }
     }
@@ -628,7 +843,7 @@ mod tests {
         frames(desk, vp, 30);
         assert!(desk.radial.is_open(), "the star opens a menu");
         // Petals come in menu order.
-        let order = ["Close book", "Prior page", "Next page", "Text +", "Text -"];
+        let order = ["Close book", "Prior page", "Next page", "Text +", "Text -", "Copy page", "Copy all", "Save .txt"];
         let i = order.iter().position(|o| o.split('/').any(|l| l == label)).unwrap_or_else(|| panic!("no {label} petal"));
         let slot = desk.radial.spoke_slots()[i];
         let _ = desk.frame(vp, 0.016, &[Event::PointerDown(slot.center)]);
@@ -679,5 +894,112 @@ mod tests {
         frames(&mut desk, vp, 60);
         assert!(matches!(desk.main.placements()[id].fold, Fold::Open | Fold::Compact), "and open again from the spine");
     }
-}
 
+    #[test]
+    fn book_star_menu_copies_visible_page_and_whole_book() {
+        let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let sink = got.clone();
+        let mut desk = Desk::new();
+        desk.set_clipboard(move |s| {
+            sink.borrow_mut().push(s.to_string());
+            Ok(())
+        });
+        desk.add(Book::new("Manual", "First line on page one.\x0CSecond section."));
+        let vp = Vec2::new(620.0, 420.0);
+        frames(&mut desk, vp, 10);
+        let rect = desk.active_rects()[0];
+        let star = Book::star_at(rect);
+        let _ = desk.frame(vp, 0.016, &[Event::PointerDown(star), Event::PointerUp(star)]);
+        frames(&mut desk, vp, 25);
+        let slot = desk.radial.spoke_slots()[5];
+        click(&mut desk, vp, slot.center);
+        frames(&mut desk, vp, 5);
+        assert_eq!(got.borrow().len(), 1);
+        assert!(got.borrow()[0].contains("First line on page one."));
+    }
+
+    #[test]
+    fn book_ribbon_bookmark_flips_back_to_last_closed_spread_and_persists_per_user_app() {
+        let dir = std::env::temp_dir().join(format!("paperpulp-book-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pref_file = dir.join("paperpulp").join("reader-app").join("bookmarks.tsv");
+
+        // Run 1: open on shelf, turn forward to page 4, then close -> bookmark saved to store
+        {
+            let store = BookmarkStore::at_path(&pref_file);
+            let shelf = Shelf::new().with_bookmarks(store);
+            let book = Book::new("Logbook", LONG.repeat(180)).on_shelf(&shelf);
+            let page = book.page_var();
+            let mut desk = Desk::new();
+            let id = desk.add(book);
+            let vp = Vec2::new(720.0, 440.0);
+            frames(&mut desk, vp, 10);
+            // Take off shelf by clicking spine
+            let spine = desk.main.placements()[id].rect.center();
+            click(&mut desk, vp, spine);
+            frames(&mut desk, vp, 40);
+            let r = desk.main.placements()[id].rect;
+            click(&mut desk, vp, Vec2::new(r.right() - 40.0, r.center().y));
+            frames(&mut desk, vp, 15);
+            click(&mut desk, vp, Vec2::new(r.right() - 40.0, r.center().y));
+            frames(&mut desk, vp, 15);
+            assert_eq!(page.get(), 4);
+            // Close via star menu -> records page 4 into BookmarkStore
+            pick(&mut desk, vp, id, "Close book");
+            frames(&mut desk, vp, 20);
+        }
+
+        // Run 2 (fresh Desk & fresh Book using the same user/app store): opens at page 0,
+        // silk ribbon is present and clicking it flips straight to spread 4!
+        {
+            let store = BookmarkStore::at_path(&pref_file);
+            let book = Book::new("Logbook", LONG.repeat(180)).with_bookmarks(store);
+            assert_eq!(book.bookmark(), Some(4));
+            let page = book.page_var();
+            let mut desk = Desk::new();
+            let id = desk.add(book);
+            let vp = Vec2::new(720.0, 440.0);
+            frames(&mut desk, vp, 10);
+            assert_eq!(page.get(), 0);
+            // Click the silk bookmark ribbon at the bottom center of the spine gutter
+            let r = desk.main.placements()[id].rect;
+            let area = Book::page_area(r);
+            let scale = (area.w * 0.5 / PAPER_SIZE.x).min(area.h / PAPER_SIZE.y).max(0.05);
+            let ph = PAPER_SIZE.y * scale;
+            let page_bottom = area.y + (area.h - ph) * 0.5 + ph;
+            click(&mut desk, vp, Vec2::new(area.center().x, page_bottom + 4.0));
+            frames(&mut desk, vp, 5);
+            assert_eq!(page.get(), 4, "clicking the silk ribbon jumps straight to the bookmarked spread");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn book_star_menu_save_txt_writes_file() {
+        let dir = std::env::temp_dir().join(format!("paperpulp-book-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let book = Book::new("Field Notes", "Alpha entry.
+Bravo entry.").with_save_dir(&dir);
+        let mut desk = Desk::new();
+        let id = desk.add(book);
+        let vp = Vec2::new(680.0, 440.0);
+        frames(&mut desk, vp, 10);
+
+        pick(&mut desk, vp, id, "Save .txt");
+        frames(&mut desk, vp, 5);
+        // Confirm default filename with Enter
+        let _ = desk.frame(vp, 0.016, &[Event::Key(crate::piece::Key::Enter)]);
+        frames(&mut desk, vp, 5);
+
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("save dir created")
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(files.len(), 1);
+        let saved = std::fs::read_to_string(files[0].path()).expect("read saved book");
+        assert!(saved.contains("Alpha entry."));
+        assert!(saved.contains("Bravo entry."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

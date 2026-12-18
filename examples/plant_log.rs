@@ -7,18 +7,20 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use paperpulp_core::{Desk, LayoutStyle, Teleprinter, ToggleSwitch};
-use paperpulp_desktop::DesktopApp;
+use paperpulp_desktop::prelude::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut desk = Desk::new().with_layout(LayoutStyle::Stack);
-    let pump = desk.add_bound(ToggleSwitch::new("Pump", true));
     let printer = Teleprinter::new("Plant Log").with_waker(desk.waker());
     let mut out = printer.handle();
+    let mut worker_out = out.clone();
+
+    desk.add(ToggleSwitch::new("Pump", true).on_change(move |on| {
+        let _ = writeln!(out, "------  pump switched {}", if on { "ON" } else { "OFF" });
+    }));
     desk.add(printer);
 
     // Any thread can print: this one reads the "boiler" twice a second.
-    let mut worker_out = out.clone();
     std::thread::spawn(move || {
         for tick in 0u64.. {
             let psi = 110.0 + 30.0 * (tick as f32 * 0.07).sin();
@@ -28,15 +30,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let mut was_on = pump.get();
-    DesktopApp::new("PaperPulp — Plant Log", desk)
-        .with_size(820.0, 420.0)
-        .on_frame(move |_desk, _dt| {
-            if pump.get() != was_on {
-                was_on = pump.get();
-                let _ = writeln!(out, "------  pump switched {}", if was_on { "ON" } else { "OFF" });
-            }
-        })
-        .run()?;
+    DesktopApp::new("PaperPulp — Plant Log", desk).with_size(820.0, 420.0).run()?;
     Ok(())
 }

@@ -249,36 +249,37 @@ pub fn render(old: Option<&str>, store: &Store) -> String {
 }
 
 /// Cross-platform per-user config directory (`~/.config/<app>`, `~/Library/Application Support/<app>`, `%APPDATA%\<app>`).
+///
+/// Sanitizes `app_name` into a single safe directory component so traversal sequences cannot escape the user config root.
 pub fn app_data_dir(app_name: &str) -> Option<PathBuf> {
+    let slug = crate::prefs::sanitize_app_slug(app_name)?;
     #[cfg(target_os = "windows")]
     {
-        std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join(app_name))
+        let p = PathBuf::from(std::env::var_os("APPDATA")?);
+        p.is_absolute().then(|| p.join(slug))
     }
     #[cfg(target_os = "macos")]
     {
-        std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join("Library/Application Support").join(app_name))
+        let h = PathBuf::from(std::env::var_os("HOME")?);
+        h.is_absolute().then(|| h.join("Library/Application Support").join(slug))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(xdg).join(app_name));
+            let p = PathBuf::from(xdg);
+            if p.is_absolute() {
+                return Some(p.join(slug));
+            }
         }
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join(app_name))
+        let h = PathBuf::from(std::env::var_os("HOME")?);
+        h.is_absolute().then(|| h.join(".config").join(slug))
     }
 }
 
-/// Atomic save: writes a sibling `.tmp` file then renames into place so crashes never corrupt settings.
+/// Atomic save: writes an exclusive owner-only sibling temp file (refusing symlinks) then renames into place.
 pub fn save_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::prefs::write_private_atomic(path, contents.as_bytes())
 }
-
 
 /// Convenience bridge connecting live `Var<T>` and `TextVar` handles straight to plain-text `seeds` files.
 #[derive(Default)]
@@ -428,5 +429,29 @@ mod tests {
         for i in 0..SPECS.len() {
             assert_eq!(store.get(i), back.get(i));
         }
+    }
+
+    #[test]
+    fn app_data_dir_sanitizes_traversal_and_save_atomic_is_private() {
+        let dir = app_data_dir("../../etc/passwd").expect("config dir");
+        assert!(
+            !dir.to_string_lossy().contains(".."),
+            "app_data_dir must never contain parent traversal: {:?}",
+            dir
+        );
+        assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("etcpasswd"));
+
+        let tmp_dir = std::env::temp_dir().join(format!("paperpulp-seeds-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let cfg = tmp_dir.join("settings.seeds");
+        save_atomic(&cfg, "gain = 0.5\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "gain = 0.5\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&cfg).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "settings file must be owner-only 0600");
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

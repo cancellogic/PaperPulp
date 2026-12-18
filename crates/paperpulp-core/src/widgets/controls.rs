@@ -18,6 +18,7 @@ pub struct ToggleSwitch {
     throw: Spring,
     on_label: String,
     off_label: String,
+    on_change: Option<Box<dyn FnMut(bool)>>,
 }
 
 impl ToggleSwitch {
@@ -28,7 +29,14 @@ impl ToggleSwitch {
             throw: Spring::snappy(if initial { 1.0 } else { 0.0 }),
             on_label: String::from("ON"),
             off_label: String::from("OFF"),
+            on_change: None,
         }
+    }
+
+    /// Optional callback fired whenever the switch flips.
+    pub fn on_change(mut self, f: impl FnMut(bool) + 'static) -> Self {
+        self.on_change = Some(Box::new(f));
+        self
     }
 
     pub fn with_labels(mut self, off: impl Into<String>, on: impl Into<String>) -> Self {
@@ -87,6 +95,9 @@ impl Piece for ToggleSwitch {
                 let next = !self.value.get();
                 self.value.set(next);
                 self.throw.set_target(if next { 1.0 } else { 0.0 });
+                if let Some(cb) = &mut self.on_change {
+                    cb(next);
+                }
                 return Touch::CHANGED;
             }
         }
@@ -174,6 +185,7 @@ pub struct RockerSwitch {
     tilt: Spring,
     off_mark: String,
     on_mark: String,
+    on_change: Option<Box<dyn FnMut(bool)>>,
 }
 
 impl RockerSwitch {
@@ -184,7 +196,14 @@ impl RockerSwitch {
             tilt: Spring::snappy(if initial { 1.0 } else { 0.0 }),
             off_mark: String::from("O"),
             on_mark: String::from("I"),
+            on_change: None,
         }
+    }
+
+    /// Optional callback fired whenever the rocker changes state.
+    pub fn on_change(mut self, f: impl FnMut(bool) + 'static) -> Self {
+        self.on_change = Some(Box::new(f));
+        self
     }
 
     pub fn with_marks(mut self, off_mark: impl Into<String>, on_mark: impl Into<String>) -> Self {
@@ -245,8 +264,14 @@ impl Piece for RockerSwitch {
                 } else {
                     !self.value.get()
                 };
+                let prev = self.value.get();
                 self.value.set(next);
                 self.tilt.set_target(if next { 1.0 } else { 0.0 });
+                if next != prev {
+                    if let Some(cb) = &mut self.on_change {
+                        cb(next);
+                    }
+                }
                 return Touch::CHANGED;
             }
         }
@@ -520,6 +545,7 @@ pub struct ScrubNumber {
     drag_start_x: f32,
     drag_start_val: f32,
     keys: ValueKeys,
+    on_change: Option<Box<dyn FnMut(f32)>>,
 }
 
 impl ScrubNumber {
@@ -537,6 +563,7 @@ impl ScrubNumber {
             drag_start_x: 0.0,
             drag_start_val: clamped,
             keys: ValueKeys::default(),
+            on_change: None,
         }
     }
 
@@ -550,12 +577,25 @@ impl ScrubNumber {
         self
     }
 
+    /// Optional callback fired whenever the user steps or scrubs to a new value.
+    pub fn on_change(mut self, f: impl FnMut(f32) + 'static) -> Self {
+        self.on_change = Some(Box::new(f));
+        self
+    }
+
     pub fn value_var(&self) -> Var<f32> {
         self.value.clone()
     }
 
-    fn set_clamped(&self, v: f32) {
-        self.value.set(v.clamp(self.min_val, self.max_val));
+    fn set_clamped(&mut self, v: f32) {
+        let clamped = v.clamp(self.min_val, self.max_val);
+        let prev = self.value.get();
+        self.value.set(clamped);
+        if (clamped - prev).abs() > 1e-6 {
+            if let Some(cb) = &mut self.on_change {
+                cb(clamped);
+            }
+        }
     }
 
     // roadmap: a step is `step_val`, a page ten of them; the result lands on the step grid (counted from zero, as

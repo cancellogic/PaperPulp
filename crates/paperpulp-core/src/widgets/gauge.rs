@@ -293,6 +293,14 @@ pub struct DialGauge {
     clock_start: Instant,
     clock_manual: Option<f64>,
     watch: GaugeWatch,
+    /// Optional stale-signal timeout (seconds). `None` disables timeout-based staleness (`NaN` still triggers stale).
+    stale_after: Option<f64>,
+    /// Gauge clock timestamp of the last fresh finite reading.
+    last_fresh_at: f64,
+    /// Last observed `value.writes()` count.
+    last_writes: u64,
+    /// Gauge clock timestamp when the gauge entered stale/NaN state (`None` = fresh).
+    stale_since: Option<f64>,
 }
 
 impl DialGauge {
@@ -333,7 +341,15 @@ impl DialGauge {
             clock_start: Instant::now(),
             clock_manual: None,
             watch: GaugeWatch::new(),
+            stale_after: None,
+            last_fresh_at: 0.0,
+            last_writes: 0,
+            stale_since: None,
         };
+        g.last_writes = g.value.writes();
+        if !g.value.get().is_finite() {
+            g.stale_since = Some(0.0);
+        }
         g.needle = Spring::snappy(g.norm(g.value.get()));
         g
     }
@@ -348,6 +364,59 @@ impl DialGauge {
         let mut g = Self::new(title, percent).with_range(0.0, 100.0, "FUEL").with_operating(22.0..=100.0);
         g.end_labels = Some(("E", "F"));
         g
+    }
+
+    /// Preset percentage gauge (`0..=100 %`).
+    pub fn percent(title: impl Into<String>, pct: Var<f32>) -> Self {
+        Self::new(title, pct).with_range(0.0, 100.0, "%")
+    }
+
+    /// Preset temperature gauge (`0..=120 °C`, operating `20..=85`, safety high `100`).
+    pub fn temperature(title: impl Into<String>, celsius: Var<f32>) -> Self {
+        Self::new(title, celsius)
+            .with_range(0.0, 120.0, "°C")
+            .with_operating(20.0..=85.0)
+            .with_safety_high(100.0)
+    }
+
+    /// Preset DC battery/rail voltage gauge (`0..=15 V`, operating `11.5..=14.4`, safety low `10.5`, high `14.8`).
+    pub fn voltage(title: impl Into<String>, volts: Var<f32>) -> Self {
+        Self::new(title, volts)
+            .with_range(0.0, 15.0, "V")
+            .with_operating(11.5..=14.4)
+            .with_safety_low(10.5)
+            .with_safety_high(14.8)
+    }
+
+    /// Declare the gauge stale if no new finite update arrives within `secs` seconds.
+    /// Useful for slow-polling sensors where you decide how long silence means lost signal.
+    pub fn with_stale_after(mut self, secs: f64) -> Self {
+        self.stale_after = (secs.is_finite() && secs > 0.0).then_some(secs);
+        self
+    }
+
+    /// Whether the gauge is currently showing the stale / NaN OFF flag.
+    pub fn is_stale(&self) -> bool {
+        self.stale_since.is_some()
+    }
+
+    /// Seconds elapsed since this gauge went stale (or received `NaN`); `0.0` when fresh.
+    pub fn stale_secs(&self) -> f32 {
+        match self.stale_since {
+            Some(since) => (self.now() - since).max(0.0) as f32,
+            None => 0.0,
+        }
+    }
+
+    /// Needle shrink progress while stale: ramps smoothly from `0.0` (full pointer) to `1.0`
+    /// (small non-directional round hub dot) over 10 seconds.
+    pub fn needle_shrink(&self) -> f32 {
+        (self.stale_secs() / 10.0).clamp(0.0, 1.0)
+    }
+
+    /// Half-second blinking phase of the red-and-white OFF flag (`true` = visible, `false` = invisible).
+    fn stale_flag_visible(&self) -> bool {
+        self.stale_since.is_some() && ((self.stale_secs() * 2.0).floor() as u64) % 2 == 0
     }
 
     pub fn with_range(mut self, min_val: f32, max_val: f32, unit: impl Into<String>) -> Self {
@@ -973,13 +1042,42 @@ impl Piece for DialGauge {
                 wait = wait.min((self.next_trend - now).max(0.0) as f32);
             }
         }
+        if let Some(since) = self.stale_since {
+            let elapsed = (now - since).max(0.0);
+            if elapsed < 10.0 {
+                // Smoothly animate the 10-second needle shrink into a non-directional dot.
+                wait = wait.min(1.0 / 30.0);
+            } else {
+                // Wake precisely on each 0.5 s red-and-white OFF flag blink edge.
+                let phase = (elapsed * 2.0).fract();
+                wait = wait.min(((1.0 - phase) * 0.5).max(0.01) as f32);
+            }
+        } else if let Some(timeout) = self.stale_after {
+            let rem = (self.last_fresh_at + timeout - now).max(0.0);
+            wait = wait.min(rem as f32);
+        }
         wait
     }
 
     fn step(&mut self, dt: f32) {
         let now = self.now();
         let v = self.value.get();
-        if v.is_finite() {
+        let w = self.value.writes();
+        if !v.is_finite() {
+            self.last_writes = w;
+            if self.stale_since.is_none() {
+                self.stale_since = Some(now);
+            }
+        } else {
+            if w != self.last_writes {
+                self.last_writes = w;
+                self.last_fresh_at = now;
+                self.stale_since = None;
+            } else if let Some(timeout) = self.stale_after {
+                if self.stale_since.is_none() && now - self.last_fresh_at >= timeout {
+                    self.stale_since = Some(self.last_fresh_at + timeout);
+                }
+            }
             self.observe(v, now);
         }
         while let Some(cmd) = self.menu.take() {
@@ -991,7 +1089,9 @@ impl Piece for DialGauge {
         self.grow.step(dt);
         self.digit_scale.set_target(if self.big_digits { 1.0 } else { 0.0 });
         self.digit_scale.step(dt);
-        self.needle.set_target(self.norm(v));
+        if v.is_finite() {
+            self.needle.set_target(self.norm(v));
+        }
         self.needle.step(dt);
     }
 
@@ -1080,8 +1180,18 @@ impl Piece for DialGauge {
                 if let Some(s) = self.safety_low {
                     Self::hatched_arc(c, center, band_r, 0.0, n(s), band_w);
                 }
-                if norm > 0.005 {
-                    Self::stroke_arc(c, center, arc_r, 0.0, norm, 24, 3.6, needle_col);
+                let arc_alpha = 1.0 - self.needle_shrink();
+                if norm > 0.005 && arc_alpha > 0.02 {
+                    Self::stroke_arc(
+                        c,
+                        center,
+                        arc_r,
+                        0.0,
+                        norm,
+                        24,
+                        3.6,
+                        [needle_col[0], needle_col[1], needle_col[2], needle_col[3] * arc_alpha],
+                    );
                 }
 
                 let major = 8usize;
@@ -1176,13 +1286,49 @@ impl Piece for DialGauge {
                     }
                 }
 
-                // Needle and hub.
-                let na = Self::angle_for(norm);
-                c.stroke_line(Self::polar(center, na + PI, r * 0.20), Self::polar(center, na, r * 0.78), 2.4, needle_col);
+                // Needle and hub (while stale/NaN, needle shrinks over 10 s into a non-directional round hub dot).
+                let shrink = self.needle_shrink();
                 let hub_r = Self::hub_radius(r);
+                if shrink < 0.995 {
+                    let na = Self::angle_for(norm);
+                    let tip_len = hub_r + (r * 0.78 - hub_r) * (1.0 - shrink);
+                    let tail_len = r * 0.20 * (1.0 - shrink);
+                    let width = 2.4 + 2.2 * shrink;
+                    c.stroke_line(
+                        Self::polar(center, na + PI, tail_len),
+                        Self::polar(center, na, tip_len),
+                        width,
+                        needle_col,
+                    );
+                }
+                if shrink > 0.05 {
+                    let collar_r = hub_r + 3.8 * shrink;
+                    c.fill_circle(center, collar_r, needle_col);
+                }
                 c.fill_circle(center, hub_r, theme.brass);
                 c.stroke_circle(center, hub_r, 1.1, [0.10, 0.08, 0.05, 1.0]);
                 Self::draw_star(c, center, hub_r * 0.72, [0.16, 0.12, 0.06, 0.95]);
+
+                // Half-second blinking red-and-white OFF flag while stale or NaN.
+                if self.stale_flag_visible() && r >= 22.0 {
+                    let fw = (r * 0.72).clamp(28.0, 56.0);
+                    let fh = (r * 0.28).clamp(13.0, 22.0);
+                    let flag = Rect::new(center.x - fw * 0.5, center.y - r * 0.44 - fh * 0.5, fw, fh);
+                    c.fill_rounded_rect(flag, 3.0, [0.97, 0.97, 0.98, 1.0]);
+                    // Red & white end stripes like an aviation instrument OFF flag
+                    let sw = (fw * 0.18).max(4.0);
+                    c.fill_rounded_rect(Rect::new(flag.x, flag.y, sw, flag.h), 2.0, RED);
+                    c.fill_rounded_rect(Rect::new(flag.right() - sw, flag.y, sw, flag.h), 2.0, RED);
+                    c.stroke_rounded_rect(flag, 3.0, 1.5, RED);
+                    c.text(
+                        FontRole::Mono,
+                        "OFF",
+                        flag.center(),
+                        (fh * 0.62).clamp(8.0, 12.5),
+                        RED,
+                        Align::Center,
+                    );
+                }
 
                 // Grown for an alarm: the title rides on a plate so the operator still knows which gauge.
                 if grown > 0.02 {
@@ -1782,11 +1928,51 @@ mod tests {
         g.input(&Event::PointerDown(Vec2::new(center.x, center.y - r * 0.6)), rect, Fold::Open);
         assert!((v.get() - 50.0).abs() < 0.5, "got {}", v.get());
     }
+
+    #[test]
+    fn stale_after_and_nan_blink_off_flag_and_shrink_needle_over_ten_seconds() {
+        let v = Var::new(50.0);
+        let mut g = DialGauge::temperature("Coolant", v.clone()).with_stale_after(4.0);
+        at(&mut g, &v, 0.0, 50.0);
+        assert!(!g.is_stale());
+        assert_eq!(g.needle_shrink(), 0.0);
+
+        // Slow poll checks in with same reading before timeout -> stays fresh
+        g.clock_manual = Some(3.0);
+        v.set(50.0);
+        g.step(0.016);
+        assert!(!g.is_stale(), "repeating a value refreshes the stale timer");
+
+        // Silence past 4.0 s after t=3.0 (at t=7.0 -> stale starts at 7.0)
+        g.clock_manual = Some(7.1);
+        g.step(0.016);
+        assert!(g.is_stale());
+        assert!(g.stale_flag_visible(), "first half-second of blink is visible");
+
+        // Half a second later -> invisible phase of 0.5 s blink
+        g.clock_manual = Some(7.6);
+        g.step(0.016);
+        assert!(!g.stale_flag_visible(), "second half-second of blink is invisible");
+
+        // Halfway through 10 s shrink
+        g.clock_manual = Some(12.0);
+        g.step(0.016);
+        assert!((g.needle_shrink() - 0.5).abs() < 0.02);
+
+        // After 10 s: completely shrunk non-directional hub dot
+        g.clock_manual = Some(17.5);
+        g.step(0.016);
+        assert!((g.needle_shrink() - 1.0).abs() < 1e-4);
+
+        // Fresh reading restores pointer immediately
+        at(&mut g, &v, 18.0, 52.0);
+        assert!(!g.is_stale());
+        assert_eq!(g.needle_shrink(), 0.0);
+
+        // NaN triggers stale immediately even without stale_after
+        let v2 = Var::new(12.6);
+        let mut volt = DialGauge::voltage("Rail", v2.clone());
+        at(&mut volt, &v2, 0.0, f32::NAN);
+        assert!(volt.is_stale());
+    }
 }
-
-
-
-
-
-
-
