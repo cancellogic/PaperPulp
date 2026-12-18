@@ -2,6 +2,10 @@
 
 **A pure-Rust, triangle-based GUI toolkit for device-independent interfaces—where layouts fold instead of breaking, hardware controls behave like real instruments, and the pieces can talk.**
 
+![The instrument bench mid-story: Boiler #2 latched in alarm, an urgent note from Engineering, the chronograph wondering if it's getting warm, and a lunch question still waiting](docs/images/instrument_bench.png)
+
+*The `instrument_bench` example, nine seconds after someone flipped Drive to HI.*
+
 ![Two plaid triangles on a card, talking in comic-book bubbles](docs/images/hello_triangles.png)
 
 PaperPulp renders everything—text, gauges, switches, charts, books, icons, and speech bubbles—as **vector triangles** (tessellated by [lyon](https://github.com/nical/lyon), drawn by [wgpu](https://wgpu.rs)). There is no pixel-grid layout engine, no embedded browser, and no scrollbar soup. When a window shrinks, stretches, or changes aspect ratio, every piece **folds** cleanly through defined forms (`Open → Compact → Spine → Pip`) while staying razor-sharp at any DPI.
