@@ -1166,7 +1166,8 @@ impl Piece for CabinProgress {
             return 0.0;
         }
         if self.progress.get() >= 0.999 {
-            return 1.0 / 12.0;
+            // The chimney smoke is decoration: breathe, so it rests when the window isn't focused.
+            return crate::motion::BREATH_FRAME;
         }
         f32::INFINITY
     }

@@ -301,7 +301,7 @@ impl DialogueLog {
                 if e.speaker_name.is_empty() && !speaker_name.is_empty() {
                     e.speaker_name = speaker_name.to_string();
                 }
-                if e.at_secs == 0.0 && at_secs > 0.0 {
+                if e.at_secs < 0.0 && at_secs > 0.0 {
                     e.at_secs = at_secs;
                 }
             }

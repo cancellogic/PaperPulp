@@ -49,9 +49,5 @@ name = "instrument_bench"
 path = "../../examples/instrument_bench.rs"
 
 [[example]]
-name = "read_aloud"
-path = "../../examples/read_aloud.rs"
-
-[[example]]
 name = "cargo_cult"
 path = "../../examples/cargo_cult.rs"

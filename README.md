@@ -91,7 +91,7 @@ Instead of burying help in an external PDF, attach a `Book` right on the desk (w
 
 ---
 
-## Try the 8 Examples
+## Try the 7 Examples
 
 ```sh
 git clone https://github.com/cancellogic/paperpulp
@@ -104,7 +104,6 @@ cargo run --release --example paper_bench        # a book and two notebooks: pag
 cargo run --release --example bookshelf          # disappointing fairy tales; click a spine to take one down
 cargo run --release --example plant_log          # a teleprinter any thread can writeln! to
 cargo run --release --example cargo_cult         # cargo with buttons: run the other demos without typing
-cargo run --release --example read_aloud         # paged reading & interactive book controls
 ```
 
 In `instrument_bench`, it's three minutes to noon and nothing happens until you flip the tempting **HI** switch. Messages from Engineering, Accounting, and the plant floor walk you through backing off, resetting a gauge, and acknowledging alarms. Resize the window at any point and watch the entire desk fold cleanly.
