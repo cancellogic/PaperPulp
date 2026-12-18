@@ -1,6 +1,6 @@
 # PaperPulp
 
-**A small, opinionated Rust GUI for instrument panels, dashboards and kiosks, where the pieces can talk.**
+**A small, opinionated Rust GUI for instrument panels, dashboards and kiosks, where the pieces can talk.  Multiplatform - windows,mac, linux and even a Raspberry Pi 5 with trixie**
 
 ![Two plaid triangles on a card, talking in comic-book bubbles](docs/images/hello_triangles.png)
 
@@ -11,10 +11,16 @@ And any piece can **say**, **think** or **ask** something in a comic-book bubble
 an alarm, and never answers a question for you.
 
 > **Status: experimental, 0.x.** It runs well on Windows and macOS. The Raspberry Pi is the target but hasn't been
-> tested on yet. APIs will change before 1.0.
+> thouroughly tested. APIs will change before 1.0.
 
 It grew out of the `pulp` module of [tinsel](https://github.com/cancellogic/tinsel), a screensaver that runs at
-20–30 fps on a Raspberry Pi 5.
+20–30 fps on a Raspberry Pi 5, but not limited to the Pi4 OR 5, your paperpulp app should run in a variety of linux, mac and windows situations.
+
+## What is PaperPulp?
+A collection of gui elements you can stack in a window and mostly automatically layout despite changes in screen size.   You might put a app together with elements like a file path drop, a temperature gauge that remembers highs and lows and alarms, a line printer to record copy and save data, and a manual boox that can be opened and read with a click.  In some cases, this description is getting nearly as long as the rust code for a small paperpulp app on screen. 
+
+## What isn't PaperPulp?
+Paperpulp works with triangles - not pixels.  Much up down scrolling text editor apps are NOT ideal for the paperpulp GUI.   
 
 ## What it's for
 
@@ -52,8 +58,8 @@ Get Rust from the official installer, **rustup**: <https://www.rust-lang.org/too
 Check it worked: `cargo --version`.
 
 ## On a Raspberry Pi
-
-Tested on a **Raspberry Pi 5 (8 GB)** with a fresh install of **Raspberry Pi OS Trixie**, driving a 2560 × 1440 screen.
+Use a raspberry pi 4 or 5 - drivers are not available on older boards.   
+Tested on a **Raspberry Pi 5 (8 GB)** with a fresh install of **Raspberry Pi OS 64bit Trixie**, driving a 2560 × 1440 screen.
 (On the release before Trixie we couldn't get it running; on Trixie it worked first time.)
 
 1. Install Raspberry Pi OS Trixie (64-bit).
@@ -91,7 +97,6 @@ cargo run --release --example scrunch_bench      # press Help for a seven-lesson
 cargo run --release --example paper_bench        # a book and two notebooks: pages, not scrolling
 cargo run --release --example bookshelf          # disappointing fairy tales; click a spine to take one down
 cargo run --release --example plant_log          # a teleprinter any thread can writeln! to
-cargo run --release --example read_aloud         # drop a PDF, run lecturner on it, watch its log
 cargo run --release --example cargo_cult         # cargo with buttons: run the other demos without typing
 ```
 
