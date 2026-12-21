@@ -179,7 +179,7 @@ Every instrument draws on the same small set of parts:
   needles `with_ghosts(interval, count)`; min/max pointers; trend `with_trend(TrendPer)`; app status word
   `with_status(Var<&'static str>)`; text fits itself (shrink, then trim, never trimming a number).
   Hub star → radial menu (acknowledge / reset min/max / Size: 3x digits under the needle). Needle colour never
-  changes with state (SIZE/size flip-flop label). An unacknowledged alarm springs the dial out to fill its card
+  changes with state (DIGITAL/digital flip-flop label). An unacknowledged alarm springs the dial out to fill its card
   (title on a plate) *and* the card itself takes twice its share of the accordion and is never folded to a spine,
   until acknowledged. Framework hook: `Piece::layout_weight()` (default 1; >1 = more room + layout priority). Liveries: Classic, Black, White, Navy, Forest, Amber, Brown (band colours fixed; bands cased).
 - ~~A piece cannot open the radial menu itself~~ **Done:** `Piece::take_radial_request()`; the desk polls the
@@ -216,7 +216,7 @@ gesture with an end, which scrolling isn't. Three pieces:
   **left, right or top**. Top binding (a reporter's pad) flips pages up and over; side bindings turn sideways.
 - **Book:** a two-page spread with a spine down the middle. Reading order decides which page is on the left.
 - **Teleprinter:** a continuous paper roll for logs and `println!`-style output. New lines feed in at the bottom;
-  older lines roll up and away. It *is* scrolling, but honest about it: a roll of paper, tear-off optional. A
+  older lines roll up and away. It *is* scrolling, but honest about it: a roll of paper (Reset for a clean sheet). A
   `pp_println!` macro and an optional `log` crate bridge feed it, and bubbles that overflow can land here.
 
 **Binding follows reading direction; don't hard-code left.** Left binding is the convention for left-to-right

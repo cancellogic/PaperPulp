@@ -804,6 +804,22 @@ samples, so `set_samples` (one bump per batch) could also desync the paper from 
   lines". `unseen` now counts printed lines, not paper rows. Live petal and CMD_LIVE removed: menu is Copy /
   Save .txt / Reset / Size / wrap. Test added (205 core).
 
+## Noted, not done: Windows resize feels "frozen glacier" (2026-12-21)
+- User: dragging the window edge is clunky on Windows, fluid on macOS / Linux; explicitly not a request to recode.
+- Likely cause: Windows runs a modal size/move loop during the drag; winit's `about_to_wait` (where we call
+  `request_redraw`) is starved there, and our `WindowEvent::Resized` only sets `needs_redraw`. Try first (on the PC):
+  call `window.request_redraw()` inside the Resized arm. Next suspect: DX12 swapchain resize cost; compare with the
+  Vulkan backend. Layout springs add a little float on every platform (intended).
+
+## GitHub check (2026-12-21)
+- User pushed `d38ea8a` "font size sanity": identical to paperpulp-pause-play.zip (0 differing files); builds,
+  205 + 4 tests pass, release examples build, no junk tracked (.gitignore: /target, .DS_Store); LICENSE (MIT) and
+  fonts' OFL.txt present.
+- Found: README's `docs/images/hello_triangles.png` never existed (broken since the initial push); made it with
+  `PAPERPULP_SNAPSHOT` (matches its caption). DESIGN had two stale lines (SIZE/size, tear-off); fixed.
+  `instrument_bench.png` is the user's screenshot from 12-18: accurate apart from the Drive LED and the type
+  scale; a fresh Mac screenshot would beat a CPU snapshot (the moment it shows is mid-story).
+
 ## Pre-publish checklist (before GitHub / crates.io)
 - [ ] **Run the bench on a real display.** The desktop event-loop changes (sleep until due, focus handling) and all
       the gauge/chart visuals were only checked headlessly. Check responsiveness, focus loss, the 2 Hz flash, and resizing.
