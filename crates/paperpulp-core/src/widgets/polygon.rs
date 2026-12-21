@@ -15,6 +15,7 @@ use crate::motion::Spring;
 use crate::piece::{Event, Fold, Piece, Theme, Touch};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum PolyDrag {
@@ -163,6 +164,10 @@ impl PolygonGlyph {
 }
 
 impl Piece for PolygonGlyph {
+    fn wordiness(&self) -> f32 {
+        0.2 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -273,7 +278,7 @@ impl Piece for PolygonGlyph {
                             FontRole::Ui,
                             &self.title,
                             Vec2::new(rect.x + 12.0, rect.y + 16.0),
-                            13.5,
+                            TEXT_LARGE,
                             stroke_col,
                             Align::Left,
                         );
@@ -281,7 +286,7 @@ impl Piece for PolygonGlyph {
                             FontRole::Mono,
                             &format!("{sides}-gon · R{:>2.0}%", round * 100.0),
                             Vec2::new(rect.right() - 12.0, rect.y + 16.0),
-                            11.5,
+                            TEXT_NORMAL,
                             theme.ink,
                             Align::Right,
                         );
@@ -290,7 +295,7 @@ impl Piece for PolygonGlyph {
                             FontRole::Mono,
                             &format!("{sides}-gon · R{:>2.0}%", round * 100.0),
                             Vec2::new(rect.center().x, rect.y + 16.0),
-                            11.5,
+                            TEXT_NORMAL,
                             stroke_col,
                             Align::Center,
                         );
@@ -320,7 +325,7 @@ impl Piece for PolygonGlyph {
                         FontRole::Ui,
                         &format!("Sides ({sides})"),
                         Vec2::new(horiz_hit.x + 10.0, horiz_hit.y + 8.0),
-                        11.5,
+                        TEXT_NORMAL,
                         theme.ink_muted,
                         Align::Left,
                     );
@@ -344,7 +349,7 @@ impl Piece for PolygonGlyph {
                         FontRole::Mono,
                         "R",
                         Vec2::new(vert_hit.center().x, vert_hit.y + 4.0),
-                        11.5,
+                        TEXT_NORMAL,
                         theme.brass,
                         Align::Center,
                     );
@@ -373,7 +378,7 @@ impl Piece for PolygonGlyph {
                         FontRole::Mono,
                         &caption,
                         Vec2::new(rect.center().x, rect.bottom() - 12.0),
-                        12.0,
+                        TEXT_NORMAL,
                         stroke_col,
                         Align::Center,
                     );

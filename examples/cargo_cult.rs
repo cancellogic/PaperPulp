@@ -1,3 +1,5 @@
+// Release builds on Windows are windowed apps: no black console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Cargo with buttons (`cargo run --example cargo_cult`): pick a project, press Check / Build / Test / Clippy / Run /
 //! Doc, and read cargo's output on the teleprinter. Buttons instead of remembered flags; hence the name.
 //!
@@ -8,7 +10,7 @@
 //!   shell, so no quoting.
 //! - **Args:** words after `--`, for Run and Test.
 //! - **Copying:** each job starts a run on the printer (a tear-line with the command). When one fails, the printer
-//!   asks whether to copy that run; the star menu has Copy run / Copy all any time.
+//!   asks whether to copy that run; the star menu's Copy takes everything on the paper any time.
 //!
 //! Function roadmap
 //! ----------------

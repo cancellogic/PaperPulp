@@ -14,13 +14,19 @@ winit.workspace = true
 pollster.workspace = true
 # The system clipboard, for "Copy run" and friends. Text only (no image support, which would pull in `image`).
 arboard = { version = "3.7", optional = true, default-features = false, features = ["wayland-data-control"] }
+# Screen readers (VoiceOver, Narrator, Orca) see the desk through AccessKit. On Linux it talks to the screen reader
+# over D-Bus on a small background thread of its own; nothing here is async.
+accesskit_winit = { version = "0.34", optional = true, default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"] }
+accesskit = { version = "0.25", optional = true }
 
 [dev-dependencies]
 # Examples render themselves to PNG in their tests (to look at a layout without a display).
 paperpulp-core = { path = "../paperpulp-core", features = ["testkit-png"] }
 
 [features]
-default = ["clipboard"]
+default = ["clipboard", "accessibility"]
+# Screen-reader support (the AccessKit tree); without it, Read aloud and the keyboard still work.
+accessibility = ["dep:accesskit_winit", "dep:accesskit"]
 # Without it, copies go to temp files (paperpulp-core's fallback).
 clipboard = ["dep:arboard"]
 

@@ -1,3 +1,5 @@
+// Release builds on Windows are windowed apps: no black console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! A teleprinter log (`cargo run --example plant_log`).
 //!
 //! A worker thread prints boiler readings with `writeln!`; flipping the pump switch prints from the UI thread too.

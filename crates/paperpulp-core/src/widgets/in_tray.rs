@@ -24,6 +24,7 @@ use crate::motion::{Impulse, Spring};
 use crate::piece::{Event, Fold, Key, Piece, Theme, Touch};
 use crate::text::{Align, FontRole};
 use crate::var::ListVar;
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL, TEXT_SMALL};
 
 /// A refusal is said in this colour (the tray's own; the theme has no "no" colour).
 const NOPE: [f32; 4] = [0.62, 0.08, 0.05, 1.0];
@@ -172,16 +173,24 @@ impl InTray {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
         let room = (slip.w - 36.0).max(10.0);
-        let shown = Self::fit_name(c, &name, 11.0, room);
-        c.text(FontRole::Ui, &shown, Vec2::new(slip.x + 8.0, slip.y + 10.0), 11.0, theme.ink, Align::Left);
-        let folder = Self::fit_name(c, &folder, 8.0, room);
-        c.text(FontRole::Mono, &folder, Vec2::new(slip.x + 8.0, slip.y + 22.0), 8.0, theme.ink_muted, Align::Left);
+        let shown = Self::fit_name(c, &name, TEXT_NORMAL, room);
+        c.text(FontRole::Ui, &shown, Vec2::new(slip.x + 8.0, slip.y + 10.0), TEXT_NORMAL, theme.ink, Align::Left);
+        let folder = Self::fit_name(c, &folder, TEXT_SMALL, room);
+        c.text(FontRole::Mono, &folder, Vec2::new(slip.x + 8.0, slip.y + 22.0), TEXT_SMALL, theme.ink_muted, Align::Left);
         let x = Self::close_rect(slip);
-        c.text(FontRole::Ui, "×", x.center(), 14.0, theme.ink_muted, Align::Center);
+        c.text(FontRole::Ui, "×", x.center(), TEXT_LARGE, theme.ink_muted, Align::Center);
     }
 }
 
 impl Piece for InTray {
+    fn describe(&self) -> crate::describe::Description {
+        let names: Vec<String> = self.files.with(|f| {
+            f.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect()
+        });
+        let value = if names.is_empty() { self.hint_text() } else { names.join(", ") };
+        crate::describe::Description::new(crate::describe::Role::Group, self.title.clone()).value(value)
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -293,7 +302,7 @@ impl Piece for InTray {
                 c.stroke_line(Vec2::new(tray.right(), tray.bottom()), Vec2::new(tray.right(), tray.y), 1.6, theme.ink_muted);
                 if count > 0 {
                     let n = count.to_string();
-                    c.text(FontRole::Mono, &n, Vec2::new(rect.center().x, tray.y - 6.0), 9.0, theme.accent, Align::Center);
+                    c.text(FontRole::Mono, &n, Vec2::new(rect.center().x, tray.y - 6.0), TEXT_SMALL, theme.accent, Align::Center);
                 }
                 if glow > 0.01 {
                     c.stroke_rounded_rect(rect, theme.radius * 0.6, 2.0, lit(glow));
@@ -302,7 +311,7 @@ impl Piece for InTray {
             Fold::Compact | Fold::Open => {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
                 c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
-                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 13.0), 11.5, theme.accent, Align::Left);
+                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 13.0), TEXT_LARGE, theme.accent, Align::Left);
                 let body = Self::body(rect);
                 c.fill_rounded_rect(body, 4.0, theme.track);
                 c.stroke_rounded_rect(body, 4.0, 1.0, theme.rim);
@@ -317,17 +326,17 @@ impl Piece for InTray {
                     if more {
                         let r = rows[shown];
                         let label = format!("+ {} more", count - shown);
-                        c.text(FontRole::Ui, &label, Vec2::new(r.x + 8.0, r.center().y), 10.5, theme.ink_muted, Align::Left);
+                        c.text(FontRole::Ui, &label, Vec2::new(r.x + 8.0, r.center().y), TEXT_NORMAL, theme.ink_muted, Align::Left);
                     }
                 } else if let Some(first) = self.files.first() {
                     let name = first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let name = if count > 1 { format!("{name} + {}", count - 1) } else { name };
                     let shown = Self::fit_name(c, &name, 10.5, body.w - 10.0);
-                    c.text(FontRole::Ui, &shown, Vec2::new(body.x + 6.0, body.center().y), 10.5, theme.ink, Align::Left);
+                    c.text(FontRole::Ui, &shown, Vec2::new(body.x + 6.0, body.center().y), TEXT_NORMAL, theme.ink, Align::Left);
                 }
                 if count == 0 {
                     let words = if self.hovering { "Let go to drop".to_string() } else { self.hint_text() };
-                    let size = if fold == Fold::Open { 11.0 } else { 9.5 };
+                    let size = TEXT_NORMAL;
                     let shown = Self::fit_name(c, &words, size, body.w - 10.0);
                     c.text(FontRole::Ui, &shown, body.center(), size, if self.hovering { theme.accent } else { theme.ink_muted }, Align::Center);
                 }
@@ -344,7 +353,7 @@ impl Piece for InTray {
                     let strip = Rect::new(body.x + shake, body.bottom() - 18.0, body.w, 18.0);
                     c.fill_rounded_rect(strip, 3.0, [theme.sheet[0], theme.sheet[1], theme.sheet[2], k.min(1.0)]);
                     let shown = Self::fit_name(c, &self.refusal, 9.5, strip.w - 8.0);
-                    c.text(FontRole::Ui, &shown, Vec2::new(strip.x + 5.0, strip.center().y), 9.5, [NOPE[0], NOPE[1], NOPE[2], k.min(1.0)], Align::Left);
+                    c.text(FontRole::Ui, &shown, Vec2::new(strip.x + 5.0, strip.center().y), TEXT_SMALL, [NOPE[0], NOPE[1], NOPE[2], k.min(1.0)], Align::Left);
                 }
             }
         }

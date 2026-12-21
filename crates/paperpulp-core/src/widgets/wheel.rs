@@ -8,6 +8,7 @@ use crate::oklch::{self, Lch};
 use crate::piece::{BoundPiece, Event, Fold, Piece, Theme, Touch};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
+use crate::text_size::TEXT_LARGE;
 
 /// Fixed wheel orientation (65°, matching Tinsel's `SPIN`) so hue muscle memory stays constant.
 pub const WHEEL_SPIN: f32 = 65.0 * std::f32::consts::PI / 180.0;
@@ -93,6 +94,10 @@ impl BoundPiece for ColorWheel {
 }
 
 impl Piece for ColorWheel {
+    fn wordiness(&self) -> f32 {
+        0.2 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -162,7 +167,7 @@ impl Piece for ColorWheel {
                     FontRole::Ui,
                     &self.title,
                     Vec2::new(rect.center().x, rect.y + 15.0),
-                    13.0,
+                    TEXT_LARGE,
                     theme.ink_muted,
                     Align::Center,
                 );

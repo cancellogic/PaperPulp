@@ -14,6 +14,7 @@ use crate::text::{Align, FontRole};
 use crate::motion::Spring;
 use crate::piece::{Event, Fold, Key, Piece, Theme, Touch};
 use crate::var::Var;
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL, TEXT_SMALL};
 
 #[inline]
 fn dist(a: Vec2, b: Vec2) -> f32 {
@@ -52,6 +53,55 @@ pub enum RadialAction {
     Command(String),
     /// Branch node: selecting this spoke blooms its children as a nested radial wheel.
     Branch(Vec<RadialNode>),
+}
+
+// roadmap: split on explicit newlines first, then greedily fill lines of about `width` characters on spaces; at most
+// two lines (the second gets an ellipsis if there's more), so the label always fits inside its petal.
+fn wrap_petal_label(label: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for part in label.lines() {
+        let mut cur = String::new();
+        for word in part.split_whitespace() {
+            if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > width {
+                lines.push(std::mem::take(&mut cur));
+            }
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+    }
+    if lines.len() > 2 {
+        let mut second = lines[1].clone();
+        second.push('…');
+        lines.truncate(1);
+        lines.push(second);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// The key that picks petal `i` (0-based): '1'..'9', then '0' for the tenth; none past that.
+pub fn key_for_petal(i: usize) -> Option<char> {
+    match i {
+        0..=8 => char::from_digit(i as u32 + 1, 10),
+        9 => Some('0'),
+        _ => None,
+    }
+}
+
+/// The petal a number key picks (the inverse of `key_for_petal`).
+pub fn petal_for_key(c: char) -> Option<usize> {
+    match c {
+        '1'..='9' => c.to_digit(10).map(|d| d as usize - 1),
+        '0' => Some(9),
+        _ => None,
+    }
 }
 
 /// One node in a Rust radial action tree.
@@ -179,6 +229,8 @@ pub struct RadialWheel {
     drag_armed: bool,
     /// Up to 3 recent spoken/thought lines from this piece within the last 24h: `(age_tag, message)`.
     context_notes: Vec<(String, String)>,
+    /// The reader's text size: petals grow with their words (`set_text_scale`, every frame from the desk).
+    text_scale: f32,
 }
 
 impl Default for RadialWheel {
@@ -207,6 +259,7 @@ impl RadialWheel {
             hovered_hub: false,
             drag_armed: false,
             context_notes: Vec::new(),
+            text_scale: 1.0,
         }
     }
 
@@ -281,6 +334,11 @@ impl RadialWheel {
         (label, nodes)
     }
 
+    /// The reader's text size (Cmd/Ctrl + and −): petals, ring and hub scale with it, so labels keep their room.
+    pub fn set_text_scale(&mut self, scale: f32) {
+        self.text_scale = crate::text_size::clamp_scale(scale);
+    }
+
     /// Recompute hub position and radii so every spoke stays completely inside `viewport`.
     pub fn fit_to_viewport(&mut self, viewport: Vec2) {
         if !self.open {
@@ -288,15 +346,23 @@ impl RadialWheel {
         }
         let count = self.active_level().1.len().max(1);
         let min_dim = viewport.x.min(viewport.y).max(60.0);
-        let max_outer = (min_dim * 0.44).clamp(48.0, 148.0);
+        // The whole menu grows with the reader's text size (up to what the window can hold).
+        let s = self.text_scale;
+        let max_outer = (min_dim * 0.44).clamp(48.0, 210.0 * s.max(1.0));
         // Scale petal size nicely for dense rings (e.g. 7-8 spokes) vs airy rings (3-6 spokes)
         let density_scale = if count <= 6 {
             1.0
         } else {
             (6.0 / count as f32).clamp(0.76, 1.0)
         };
-        self.petal_radius = (31.0 * density_scale).min(max_outer * 0.27).max(15.0);
-        self.hub_radius = (22.0_f32).min(max_outer * 0.20).max(12.0);
+        // Few petals get bigger ones (room for "Acknowledge alarm" in body text); many shrink a little to fit.
+        let base = match count {
+            0..=4 => 50.0,
+            5..=6 => 44.0,
+            _ => 42.0,
+        };
+        self.petal_radius = (base * s * density_scale).min(max_outer * 0.29).max(15.0);
+        self.hub_radius = (22.0 * s.max(1.0)).min(max_outer * 0.20).max(12.0);
         // Keep enough chord clearance between adjacent petals
         let min_ring_for_chord = if count >= 2 {
             let half_sin = (std::f32::consts::PI / count as f32).sin().max(0.2);
@@ -305,7 +371,7 @@ impl RadialWheel {
             self.hub_radius + self.petal_radius + 14.0
         };
         self.ring_radius = min_ring_for_chord
-            .max(92.0_f32.min(max_outer - self.petal_radius - 8.0))
+            .max((120.0 * s).min(max_outer - self.petal_radius - 8.0))
             .min((max_outer - self.petal_radius - 8.0).max(self.hub_radius + self.petal_radius + 6.0));
 
         let margin_x = self.ring_radius + self.petal_radius * 1.15 + 14.0;
@@ -322,6 +388,24 @@ impl RadialWheel {
     }
 
     /// Compute current petal positions (incorporating bloom animation).
+    /// The open level as it would be read aloud: its title, then "1, Acknowledge", "2, Reset min/max"... (petals
+    /// past the tenth have no key and are read without a number).
+    pub fn spoken_items(&self) -> (String, Vec<String>) {
+        let (title, nodes) = self.active_level();
+        let items = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let label = n.label.replace('\n', " ");
+                match key_for_petal(i) {
+                    Some(k) => format!("{k}, {label}"),
+                    None => label,
+                }
+            })
+            .collect();
+        (title.to_string(), items)
+    }
+
     pub fn spoke_slots(&self) -> Vec<SpokeSlot> {
         let (_, nodes) = self.active_level();
         let n = nodes.len();
@@ -489,6 +573,12 @@ impl RadialWheel {
                     Touch::CHANGED
                 }
             },
+            // The number keys pick a petal directly: 1 for the first ... 9, then 0 for the tenth (each petal wears
+            // its number). Same keys for everyone; it's also what a screen reader reads out with each item.
+            Event::Key(Key::Char(c @ '0'..='9')) => match petal_for_key(c) {
+                Some(i) if i < self.spoke_slots().len() => self.activate_spoke(i, viewport),
+                _ => Touch::CONSUMED,
+            },
             Event::Key(Key::Backspace) => {
                 if self.path.pop().is_some() {
                     self.bloom = Spring::snappy(0.25);
@@ -516,10 +606,11 @@ impl RadialWheel {
         let breath = (self.breath_clock * TAU / 3.0).sin();
         let inhale = 0.5 + 0.5 * breath;
 
-        // Soft backdrop vignette behind the wheel (stays non-blocking visually while lifting contrast)
+        // A dark scrim over the desk while a menu is open: the petals stand alone instead of competing with the
+        // gauge ticks and text behind them.
         c.fill_rect(
             Rect::new(0.0, 0.0, viewport.x, viewport.y),
-            [0.03, 0.04, 0.06, 0.42 * k.min(1.0)],
+            [0.02, 0.03, 0.05, 0.62 * k.min(1.0)],
         );
 
         // Delicate brass tether line if hub was nudged away from a window edge
@@ -577,87 +668,40 @@ impl RadialWheel {
                 if hovered { accent } else { theme.rim },
             );
 
-            let external_label = node.label.len() > 8 || node.label.contains('\n');
+            // The key number: one big, quiet numeral filling the petal (near-black on the dark disc), so it's there
+            // when you look for it and never competes with the words.
+            if let Some(k) = key_for_petal(i) {
+                let shade = if hovered { [0.0, 0.0, 0.0, 0.42] } else { [0.0, 0.0, 0.0, 0.30] };
+                // Sized to the petal, which already includes the reader's scale: undo the canvas's own multiply.
+                let numeral = pr * 1.78 / self.text_scale;
+                c.text(FontRole::Ui, &k.to_string(), Vec2::new(slot.center.x, slot.center.y + pr * 0.06), numeral, shade, Align::Center);
+            }
 
-            // Vector glyph or crisp initial inside petal
-            let icon_r = pr * if external_label { 0.54 } else { 0.42 };
-            let icon_center = if external_label {
-                slot.center
+            // The words: small, crisp, high contrast, up to two lines inside the petal. A glyph, if the petal has
+            // one, sits above them.
+            let words: Vec<String> = wrap_petal_label(&node.label, 11);
+            // Body text like every other label, shrinking only if a long word would spill out of the petal.
+            let mut size = TEXT_NORMAL;
+            let widest = words.iter().map(|w| c.measure_text(FontRole::Ui, w, size).x).fold(0.0_f32, f32::max);
+            if widest > pr * 1.74 {
+                size *= pr * 1.74 / widest;
+            }
+            let line_h = size * self.text_scale * 1.2; // on screen, where the canvas has scaled the words
+            let block_h = words.len() as f32 * line_h;
+            let glyph_r = pr * 0.30;
+            let top = if node.glyph.is_some() {
+                slot.center.y - (glyph_r * 2.0 + 3.0 + block_h) * 0.5
             } else {
-                Vec2::new(slot.center.x, slot.center.y - pr * 0.18)
+                slot.center.y - block_h * 0.5
             };
             if let Some(gfn) = node.glyph {
                 let gstate = node.glyph_state.unwrap_or(if hovered { 1 } else { 0 });
-                draw_glyph(
-                    c,
-                    gfn,
-                    icon_center,
-                    icon_r,
-                    gstate,
-                    self.breath_clock,
-                    0.0,
-                    theme,
-                    accent,
-                );
-            } else {
-                let first: String = node.label.chars().take(2).collect();
-                c.text(
-                    FontRole::Mono,
-                    &first,
-                    icon_center,
-                    (pr * 0.44).clamp(9.0, 13.0),
-                    theme.ink,
-                    Align::Center,
-                );
+                draw_glyph(c, gfn, Vec2::new(slot.center.x, top + glyph_r), glyph_r, gstate, self.breath_clock, 0.0, theme, accent);
             }
-
-            if external_label {
-                // Multi-word or multi-line label in a crisp floating paper badge below the petal
-                let lines: Vec<&str> = node.label.lines().collect();
-                let sz = 10.0;
-                let line_h = 13.0;
-                let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1);
-                let pw = (max_chars as f32 * 6.8 + 16.0).clamp(64.0, (viewport.x * 0.44).max(96.0));
-                let ph = lines.len() as f32 * line_h + 8.0;
-                let px = (slot.center.x - pw * 0.5).clamp(6.0, (viewport.x - pw - 6.0).max(6.0));
-                let py = (slot.center.y + pr + 7.0).clamp(6.0, (viewport.y - ph - 6.0).max(6.0));
-                let pill = Rect::new(px, py, pw, ph);
-                c.fill_rounded_rect(pill, 6.0, theme.pocket);
-                c.stroke_rounded_rect(
-                    pill,
-                    6.0,
-                    if hovered { 1.4 } else { 1.0 },
-                    if hovered { accent } else { theme.rim },
-                );
-                for (li, line) in lines.iter().enumerate() {
-                    let ly = pill.y + 4.0 + (li as f32 + 0.5) * line_h;
-                    c.text(
-                        if li == 0 { FontRole::Ui } else { FontRole::Mono },
-                        line,
-                        Vec2::new(pill.center().x, ly),
-                        if li == 0 { sz } else { sz - 0.8 },
-                        if li == 0 {
-                            theme.ink
-                        } else if hovered {
-                            accent
-                        } else {
-                            theme.brass
-                        },
-                        Align::Center,
-                    );
-                }
-            } else {
-                // Compact label beneath glyph inside the petal
-                let label_sz = (pr * 0.31).clamp(8.0, 10.2);
-                let label_pos = Vec2::new(slot.center.x, slot.center.y + pr * 0.44);
-                c.text(
-                    FontRole::Ui,
-                    &node.label,
-                    label_pos,
-                    label_sz,
-                    if hovered { theme.ink } else { theme.ink_muted },
-                    Align::Center,
-                );
+            let text_top = if node.glyph.is_some() { top + glyph_r * 2.0 + 3.0 } else { top };
+            for (li, line) in words.iter().enumerate() {
+                let y = text_top + (li as f32 + 0.5) * line_h;
+                c.text(FontRole::Ui, line, Vec2::new(slot.center.x, y), size, if hovered { accent } else { [0.96, 0.96, 0.94, 1.0] }, Align::Center);
             }
 
             // Branch indicator pips on outer rim of petals that unfold a deeper sub-wheel
@@ -704,21 +748,25 @@ impl RadialWheel {
         }
 
         // Active tree level title banner tucked cleanly above the wheel
-        let banner_y = (self.hub.y - orbit_r - self.petal_radius * 1.16 - 18.0).max(15.0);
+        // Measured, so the pill fits its words at any reader text size.
+        let s = self.text_scale;
+        let banner_y = (self.hub.y - orbit_r - self.petal_radius * 1.16 - 18.0 * s).max(15.0 * s);
         let banner_text = if self.path.is_empty() {
             level_title.to_string()
         } else {
             format!("‹ {level_title}")
         };
-        let bw = (banner_text.len() as f32 * 7.5 + 22.0).max(68.0);
-        let br = Rect::new(self.hub.x - bw * 0.5, banner_y - 11.0, bw, 22.0);
+        let words = c.measure_text(FontRole::Mono, &banner_text, TEXT_NORMAL);
+        let bw = (words.x + 22.0).max(68.0);
+        let bh = (words.y + 8.0).max(22.0);
+        let br = Rect::new(self.hub.x - bw * 0.5, banner_y - bh * 0.5, bw, bh);
         c.fill_rounded_rect(br, 6.0, theme.pocket);
         c.stroke_rounded_rect(br, 6.0, 1.1, theme.brass);
         c.text(
             FontRole::Mono,
             &banner_text,
             br.center(),
-            10.5,
+            TEXT_NORMAL,
             theme.ink,
             Align::Center,
         );
@@ -802,7 +850,7 @@ impl RadialWheel {
                     FontRole::Mono,
                     age,
                     Vec2::new(slip.x + pad_x + age_col_w - 4.0, cy),
-                    9.2,
+                    TEXT_SMALL,
                     [theme.brass[0], theme.brass[1], theme.brass[2], 0.88 * alpha],
                     Align::Right,
                 );
@@ -810,7 +858,7 @@ impl RadialWheel {
                     FontRole::Ui,
                     line,
                     Vec2::new(slip.x + pad_x + age_col_w + 4.0, cy),
-                    10.2,
+                    TEXT_NORMAL,
                     [0.95, 0.94, 0.90, 0.90 * alpha],
                     Align::Left,
                 );
@@ -969,7 +1017,7 @@ impl Piece for RadialTrigger {
                         FontRole::Ui,
                         &self.title,
                         Vec2::new(rect.center().x, rect.y + 13.0),
-                        10.5,
+                        TEXT_LARGE,
                         theme.ink_muted,
                         Align::Center,
                     );
@@ -978,7 +1026,7 @@ impl Piece for RadialTrigger {
                         FontRole::Mono,
                         &count_str,
                         Vec2::new(rect.center().x, rect.bottom() - 12.0),
-                        9.5,
+                        TEXT_SMALL,
                         theme.brass,
                         Align::Center,
                     );
@@ -991,12 +1039,62 @@ impl Piece for RadialTrigger {
                         FontRole::Ui,
                         &self.title,
                         Vec2::new(icon_c.x + icon_r + 8.0, rect.center().y),
-                        11.0,
+                        TEXT_LARGE,
                         theme.ink,
                         Align::Left,
                     );
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod number_key_tests {
+
+    #[test]
+    fn a_star_menu_grows_with_the_readers_text_size() {
+        let nodes = || vec![RadialNode::leaf("Larger", "a"), RadialNode::leaf("Smaller", "b"), RadialNode::leaf("Copy all", "c")];
+        let vp = Vec2::new(1400.0, 1000.0);
+        let mut small = RadialWheel::new();
+        small.open("Size", Vec2::new(700.0, 500.0), vp, nodes(), RadialVar::new());
+        let mut big = RadialWheel::new();
+        big.set_text_scale(2.0);
+        big.open("Size", Vec2::new(700.0, 500.0), vp, nodes(), RadialVar::new());
+        assert!(big.petal_radius > small.petal_radius * 1.8, "{} vs {}", big.petal_radius, small.petal_radius);
+        assert!(big.ring_radius > small.ring_radius * 1.5);
+    }
+
+    use super::*;
+
+    #[test]
+    fn keys_and_petals_round_trip() {
+        assert_eq!(key_for_petal(0), Some('1'));
+        assert_eq!(key_for_petal(8), Some('9'));
+        assert_eq!(key_for_petal(9), Some('0'));
+        assert_eq!(key_for_petal(10), None);
+        for i in 0..10 {
+            assert_eq!(petal_for_key(key_for_petal(i).unwrap()), Some(i));
+        }
+    }
+
+    #[test]
+    fn a_number_key_picks_its_petal_and_reads_out_with_it() {
+        let vp = Vec2::new(800.0, 600.0);
+        let target = RadialVar::new();
+        let mut wheel = RadialWheel::new();
+        let nodes = vec![
+            RadialNode::leaf("Acknowledge", "ack"),
+            RadialNode::leaf("Reset min/max", "reset"),
+            RadialNode::leaf("Size", "size"),
+        ];
+        wheel.open("Boiler #2", Vec2::new(400.0, 300.0), vp, nodes, target.clone());
+        let (title, items) = wheel.spoken_items();
+        assert_eq!(title, "Boiler #2");
+        assert_eq!(items, ["1, Acknowledge", "2, Reset min/max", "3, Size"]);
+        wheel.input(&Event::Key(Key::Char('7')), vp);
+        assert!(wheel.is_open() && target.peek().is_none(), "no seventh petal: nothing happens");
+        wheel.input(&Event::Key(Key::Char('2')), vp);
+        assert_eq!(target.take().as_deref(), Some("reset"));
     }
 }

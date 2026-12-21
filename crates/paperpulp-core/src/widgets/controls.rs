@@ -10,6 +10,7 @@ use crate::motion::Spring;
 use crate::piece::{BoundPiece, Event, Fold, Key, Nudge, Piece, Theme, Touch, ValueKeys};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
+use crate::text_size::{MONO_ADVANCE, TEXT_LARGE, TEXT_NORMAL, TEXT_SMALL};
 
 /// Tactile bat-handle toggle switch bound to `Var<bool>`.
 pub struct ToggleSwitch {
@@ -58,6 +59,10 @@ impl BoundPiece for ToggleSwitch {
 }
 
 impl Piece for ToggleSwitch {
+    fn describe(&self) -> crate::describe::Description {
+        crate::describe::Description::new(crate::describe::Role::Switch, self.title.clone()).toggled(self.value.get()).clickable()
+    }
+
     fn key(&mut self, key: Key, rect: Rect, fold: Fold) -> Touch {
         match key {
             Key::Space | Key::Enter => crate::piece::click_center(self, rect, fold),
@@ -134,7 +139,7 @@ impl Piece for ToggleSwitch {
                 c.stroke_rounded_rect(rect, theme.radius, 1.2, if on { active_col } else { theme.rim });
 
                 if rect.h >= 62.0 {
-                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 13.0), 10.5, theme.ink_muted, Align::Center);
+                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 13.0), TEXT_LARGE, theme.ink_muted, Align::Center);
 
                     let slot_w = (rect.w * 0.50).clamp(34.0, 56.0);
                     let slot_h = 18.0;
@@ -158,12 +163,12 @@ impl Piece for ToggleSwitch {
                         FontRole::Mono,
                         state_txt,
                         Vec2::new(rect.center().x, rect.bottom() - 11.0),
-                        9.5,
+                        TEXT_SMALL,
                         if on { active_col } else { theme.ink_muted },
                         Align::Center,
                     );
                 } else {
-                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.center().y), 10.5, theme.ink, Align::Left);
+                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.center().y), TEXT_LARGE, theme.ink, Align::Left);
                     let sw = 32.0;
                     let sh = 14.0;
                     let slot = Rect::new(rect.right() - sw - 8.0, rect.center().y - sh * 0.5, sw, sh);
@@ -206,10 +211,33 @@ impl RockerSwitch {
         self
     }
 
+    /// The words on the two halves: off (left) and on (right), "O" / "I" by default. They're switch legends, so keep
+    /// them short (1 to 5 characters: "0" / "1", "LO" / "HI", "OFF" / "ON"); a sentence belongs in the title. The
+    /// switch widens to fit the longer one at the reader's text size, both halves alike. A debug build says so once
+    /// when a mark is longer than five characters.
     pub fn with_marks(mut self, off_mark: impl Into<String>, on_mark: impl Into<String>) -> Self {
         self.off_mark = off_mark.into();
         self.on_mark = on_mark.into();
+        #[cfg(debug_assertions)]
+        for mark in [&self.off_mark, &self.on_mark] {
+            if mark.chars().count() > 5 {
+                eprintln!(
+                    "PaperPulp: RockerSwitch \"{}\": mark \"{}\" is {} characters; switch legends read best at 1 to 5 \
+                     (the switch will widen to fit it, and fold sooner when the window is tight).",
+                    self.title,
+                    mark,
+                    mark.chars().count()
+                );
+            }
+        }
         self
+    }
+
+    /// Width (at 1×) that gives each half room for the longer mark: housing insets (12 + 3 a side) and two equal
+    /// halves, each the mark's mono width plus `air` px either side (8 open, 4 compact: snug, but never touching).
+    fn width_for_marks(&self, air: f32) -> f32 {
+        let longest = self.off_mark.chars().count().max(self.on_mark.chars().count()) as f32;
+        30.0 + 2.0 * (longest * MONO_ADVANCE * TEXT_NORMAL + 2.0 * air)
     }
 
     pub fn value_var(&self) -> Var<bool> {
@@ -225,6 +253,11 @@ impl BoundPiece for RockerSwitch {
 }
 
 impl Piece for RockerSwitch {
+    fn describe(&self) -> crate::describe::Description {
+        let mark = if self.value.get() { &self.on_mark } else { &self.off_mark };
+        crate::describe::Description::new(crate::describe::Role::Switch, self.title.clone()).toggled(self.value.get()).value(mark.clone()).clickable()
+    }
+
     fn key(&mut self, key: Key, rect: Rect, fold: Fold) -> Touch {
         match key {
             Key::Space | Key::Enter => crate::piece::click_center(self, rect, fold),
@@ -238,8 +271,8 @@ impl Piece for RockerSwitch {
 
     fn size_hint(&self, fold: Fold) -> Vec2 {
         match fold {
-            Fold::Open => Vec2::new(112.0, 74.0),
-            Fold::Compact => Vec2::new(76.0, 44.0),
+            Fold::Open => Vec2::new(self.width_for_marks(8.0).max(112.0), 74.0),
+            Fold::Compact => Vec2::new(self.width_for_marks(4.0).max(76.0), 44.0),
             Fold::Spine => Vec2::new(26.0, 26.0),
             Fold::Pip => Vec2::new(10.0, 10.0),
         }
@@ -298,7 +331,7 @@ impl Piece for RockerSwitch {
             Fold::Spine => {
                 c.fill_rounded_rect(rect, 5.0, theme.spine);
                 c.stroke_rounded_rect(rect, 5.0, 1.1, if on { theme.accent } else { theme.rim });
-                c.text(FontRole::Mono, if on { &self.on_mark } else { &self.off_mark }, rect.center(), 11.0, if on { theme.accent } else { theme.ink_muted }, Align::Center);
+                c.text(FontRole::Mono, if on { &self.on_mark } else { &self.off_mark }, rect.center(), TEXT_NORMAL, if on { theme.accent } else { theme.ink_muted }, Align::Center);
             }
             Fold::Compact | Fold::Open => {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
@@ -306,7 +339,7 @@ impl Piece for RockerSwitch {
 
                 let pad_top = if rect.h >= 62.0 { 22.0 } else { 6.0 };
                 if rect.h >= 62.0 {
-                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 13.0), 10.5, theme.ink_muted, Align::Center);
+                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 13.0), TEXT_LARGE, theme.ink_muted, Align::Center);
                 }
 
                 let avail_h = (rect.h - pad_top - 10.0).max(18.0);
@@ -347,15 +380,39 @@ impl Piece for RockerSwitch {
                     theme.brass,
                 );
 
-                c.text(FontRole::Mono, &self.off_mark, left_r.center(), 10.5, if !on { theme.ink } else { theme.ink_muted }, Align::Center);
-                c.text(FontRole::Mono, &self.on_mark, right_r.center(), 10.5, if on { theme.accent } else { theme.ink_muted }, Align::Center);
+                c.text(FontRole::Mono, &self.off_mark, left_r.center(), TEXT_NORMAL, if !on { theme.ink } else { theme.ink_muted }, Align::Center);
+                c.text(FontRole::Mono, &self.on_mark, right_r.center(), TEXT_NORMAL, if on { theme.accent } else { theme.ink_muted }, Align::Center);
 
-                if on && right_r.w > 18.0 {
-                    c.fill_circle(Vec2::new(right_r.right() - 5.0, right_r.y + 5.0), 2.3, theme.accent);
-                }
+                // A flat green LED under each side says which one is in: a tenth of the button's height, its full
+                // length, just below the housing (inside the button's foot when there's no room below). It follows
+                // the rocker's spring, so the light crosses over as the rocker tips.
+                let gap = 3.0;
+                let bar_h = (left_r.h * 0.1).max(2.0);
+                let below = housing.bottom() + gap + bar_h <= rect.bottom() - 2.0;
+                let bar_y = if below { housing.bottom() + gap } else { left_r.bottom() - bar_h - 1.0 };
+                led_bar(c, Rect::new(left_r.x + 1.0, bar_y, left_r.w - 2.0, bar_h), 1.0 - k);
+                led_bar(c, Rect::new(right_r.x + 1.0, bar_y, right_r.w - 2.0, bar_h), k);
             }
         }
     }
+}
+
+/// A flat rectangular LED, `lit` 0 (dark green glass) to 1 (lit, with a soft glow around it).
+///
+/// Roadmap: the glow is two rounded rectangles a little larger than the bar at falling alpha (cheap, no blur); the bar
+/// itself blends from unlit to lit green, so a half-tipped rocker shows two half-lit bars rather than a jump.
+pub(crate) fn led_bar(c: &mut dyn Canvas, bar: Rect, lit: f32) {
+    let lit = lit.clamp(0.0, 1.0);
+    let on = LedColor::Green.rgba();
+    let off = [0.10, 0.20, 0.13, 1.0];
+    if lit > 0.02 {
+        for (grow, alpha) in [(5.0, 0.10), (2.5, 0.22)] {
+            let halo = bar.inset(-grow, -grow * 0.8);
+            c.fill_rounded_rect(halo, (halo.h * 0.5).min(4.0), [on[0], on[1], on[2], alpha * lit]);
+        }
+    }
+    let mix = |i: usize| off[i] + (on[i] - off[i]) * lit;
+    c.fill_rounded_rect(bar, (bar.h * 0.5).min(2.0), [mix(0), mix(1), mix(2), 1.0]);
 }
 
 /// Classic hardware LED jewel colors.
@@ -419,6 +476,11 @@ impl BoundPiece for LedLight {
 }
 
 impl Piece for LedLight {
+    fn describe(&self) -> crate::describe::Description {
+        let d = crate::describe::Description::new(crate::describe::Role::Indicator, self.title.clone()).value(if self.lit.get() { "lit" } else { "dark" });
+        if self.clickable { d.clickable() } else { d }
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -523,7 +585,7 @@ impl Piece for LedLight {
                     FontRole::Ui,
                     &self.title,
                     Vec2::new(jc.x + jewel_r + 10.0, rect.center().y),
-                    11.0,
+                    TEXT_LARGE,
                     if k > 0.5 { theme.ink } else { theme.ink_muted },
                     Align::Left,
                 );
@@ -633,6 +695,15 @@ impl BoundPiece for ScrubNumber {
 }
 
 impl Piece for ScrubNumber {
+    fn describe(&self) -> crate::describe::Description {
+        let v = self.value.get();
+        let unit = if self.unit.is_empty() { String::new() } else { format!(" {}", self.unit) };
+        crate::describe::Description::new(crate::describe::Role::Number, self.title.clone())
+            .value(format!("{v:.*}{unit}", self.precision))
+            .numeric(v as f64, self.min_val as f64, self.max_val as f64, self.step_val as f64)
+            .steppable()
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -737,7 +808,7 @@ fn wants_keyboard(&self) -> bool {
             Fold::Spine => {
                 c.fill_rounded_rect(rect, 5.0, theme.spine);
                 c.stroke_rounded_rect(rect, 5.0, 1.1, theme.rim);
-                c.text(FontRole::Mono, &num_str, rect.center(), 9.0, theme.brass, Align::Center);
+                c.text(FontRole::Mono, &num_str, rect.center(), TEXT_SMALL, theme.brass, Align::Center);
             }
             Fold::Compact | Fold::Open => {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
@@ -748,17 +819,17 @@ fn wants_keyboard(&self) -> bool {
                     if self.dragging { theme.accent } else { theme.rim },
                 );
                 if rect.h >= 62.0 {
-                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 13.0), 10.5, theme.ink_muted, Align::Center);
+                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 13.0), TEXT_LARGE, theme.ink_muted, Align::Center);
                 }
 
                 let (minus, mid, plus) = Self::button_rects(rect);
                 c.fill_rounded_rect(minus, 5.0, theme.spine);
                 c.stroke_rounded_rect(minus, 5.0, 1.0, theme.rim);
-                c.text(FontRole::Mono, "−", minus.center(), 12.0, theme.ink, Align::Center);
+                c.text(FontRole::Mono, "−", minus.center(), TEXT_NORMAL, theme.ink, Align::Center);
 
                 c.fill_rounded_rect(plus, 5.0, theme.spine);
                 c.stroke_rounded_rect(plus, 5.0, 1.0, theme.rim);
-                c.text(FontRole::Mono, "+", plus.center(), 12.0, theme.ink, Align::Center);
+                c.text(FontRole::Mono, "+", plus.center(), TEXT_NORMAL, theme.ink, Align::Center);
 
                 c.fill_rounded_rect(mid, 5.0, theme.track);
                 c.stroke_rounded_rect(mid, 5.0, 1.0, if self.dragging { theme.accent } else { theme.rim });
@@ -768,7 +839,17 @@ fn wants_keyboard(&self) -> bool {
                 if bar.w > 1.0 {
                     c.fill_rect(bar, theme.brass);
                 }
-                c.text(FontRole::Mono, &full_str, Vec2::new(mid.center().x, mid.center().y - 1.0), 10.5, theme.ink, Align::Center);
+                // Too short for the title above but wide enough: name on the left of the well, value on the right
+                // (two steppers side by side must still say which is which).
+                let title_w = c.measure_text(FontRole::Ui, &self.title, TEXT_NORMAL).x;
+                let value_w = c.measure_text(FontRole::Mono, &full_str, TEXT_NORMAL).x;
+                if rect.h < 62.0 && mid.w >= title_w + value_w + 26.0 {
+                    let y = mid.center().y - 1.0;
+                    c.text(FontRole::Ui, &self.title, Vec2::new(mid.x + 8.0, y), TEXT_NORMAL, theme.ink_muted, Align::Left);
+                    c.text(FontRole::Mono, &full_str, Vec2::new(mid.right() - 8.0, y), TEXT_NORMAL, theme.ink, Align::Right);
+                } else {
+                    c.text(FontRole::Mono, &full_str, Vec2::new(mid.center().x, mid.center().y - 1.0), TEXT_NORMAL, theme.ink, Align::Center);
+                }
             }
         }
         if matches!(fold, Fold::Open | Fold::Compact) {

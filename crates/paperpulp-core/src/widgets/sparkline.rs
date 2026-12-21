@@ -24,6 +24,7 @@ use crate::text::{Align, FontRole, TextEngine};
 use crate::var::note_change;
 use crate::wake::Waker;
 use crate::widgets::slider::Orientation;
+use crate::text_size::TEXT_SMALL;
 
 const CMD_WIN_10S: &str = "spark.win.10";
 const CMD_WIN_30S: &str = "spark.win.30";
@@ -317,7 +318,7 @@ impl Sparkline {
         let col = self.trace_color(theme);
         c.fill_rounded_rect(rect, theme.radius, theme.sheet);
         c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
-        c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.y + 13.0), 10.5, theme.accent, Align::Left);
+        let title_at = Vec2::new(rect.x + 10.0, rect.y + 13.0); // drawn with the value (`header_row`)
 
         let right_x = if for_export { rect.right() - 10.0 } else { rect.right() - 30.0 };
         let val_txt = match pts.last() {
@@ -333,9 +334,10 @@ impl Sparkline {
         let narrow = rect.w < 155.0;
         let plot_bottom_pad = if narrow { 22.0 } else { 8.0 };
         if narrow {
-            c.text(FontRole::Mono, &val_txt, Vec2::new(rect.center().x, rect.bottom() - 10.0), 8.5, theme.brass, Align::Center);
+            c.text(FontRole::Mono, &val_txt, Vec2::new(rect.center().x, rect.bottom() - 10.0), TEXT_SMALL, theme.brass, Align::Center);
+            crate::pages::header_row(c, &self.title, title_at, theme.accent, "", rect.right() - 10.0, theme.brass);
         } else {
-            c.text(FontRole::Mono, &val_txt, Vec2::new(right_x, rect.y + 13.0), 8.5, theme.brass, Align::Right);
+            crate::pages::header_row(c, &self.title, title_at, theme.accent, &val_txt, right_x, theme.brass);
         }
 
         let plot = Rect::new(rect.x + 9.0, rect.y + 23.0, (rect.w - 18.0).max(10.0), (rect.h - 23.0 - plot_bottom_pad).max(10.0));
@@ -429,6 +431,14 @@ impl Sparkline {
 }
 
 impl Piece for Sparkline {
+    fn wordiness(&self) -> f32 {
+        0.4 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        crate::describe::Description::new(crate::describe::Role::Chart, self.title.clone())
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -554,7 +564,7 @@ impl Piece for Sparkline {
                 c.fill_rounded_rect(rect, 6.0, theme.spine);
                 c.stroke_rounded_rect(rect, 6.0, 1.1, theme.rim);
                 let first: String = self.title.chars().take(1).collect();
-                c.text(FontRole::Mono, &first, rect.center(), 9.5, col, Align::Center);
+                c.text(FontRole::Mono, &first, rect.center(), TEXT_SMALL, col, Align::Center);
             }
             Fold::Compact | Fold::Open => {
                 self.draw_body(c, rect, theme, &pts, t0, t1, false);

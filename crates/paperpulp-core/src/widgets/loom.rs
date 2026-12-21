@@ -15,6 +15,7 @@ use crate::plaid::{Plaid, Sett};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
 use crate::widgets::wheel::WHEEL_SPIN;
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL};
 
 const RIM_STEPS: usize = 56;
 const PART_NAMES: [&str; 3] = ["Body", "Collar", "Stripe"];
@@ -159,6 +160,10 @@ impl PlaidLoom {
 }
 
 impl Piece for PlaidLoom {
+    fn wordiness(&self) -> f32 {
+        0.3 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -261,7 +266,7 @@ impl Piece for PlaidLoom {
                     FontRole::Ui,
                     &self.title,
                     Vec2::new(rect.x + 12.0, rect.y + 13.0),
-                    12.0,
+                    TEXT_LARGE,
                     theme.ink,
                     Align::Left,
                 );
@@ -269,7 +274,7 @@ impl Piece for PlaidLoom {
                     FontRole::Mono,
                     Sett::from_index(self.sett.get()).name(),
                     Vec2::new(rect.right() - 12.0, rect.y + 13.0),
-                    11.0,
+                    TEXT_NORMAL,
                     theme.brass,
                     Align::Right,
                 );
@@ -310,7 +315,7 @@ impl Piece for PlaidLoom {
                             FontRole::Ui,
                             PART_NAMES[i],
                             Vec2::new(tr.x + 19.0, tr.center().y),
-                            10.5,
+                            TEXT_NORMAL,
                             if sel { theme.ink } else { theme.ink_muted },
                             Align::Left,
                         );
@@ -365,7 +370,7 @@ impl Piece for PlaidLoom {
                     FontRole::Mono,
                     "L",
                     Vec2::new(light_bar.x + 8.0, light_bar.center().y),
-                    10.0,
+                    TEXT_NORMAL,
                     theme.ink,
                     Align::Left,
                 );
@@ -388,7 +393,7 @@ impl Piece for PlaidLoom {
                     FontRole::Mono,
                     &format!("Bias {deg}°"),
                     Vec2::new(angle_bar.x + 8.0, angle_bar.center().y),
-                    10.0,
+                    TEXT_NORMAL,
                     theme.ink,
                     Align::Left,
                 );

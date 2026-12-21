@@ -71,6 +71,7 @@ use crate::geom::{Rect, Vec2};
 use crate::radial::{RadialNode, RadialRequest, RadialVar};
 use crate::text::{Align, FontRole, TextEngine};
 use crate::wake::Waker;
+use crate::text_size::TEXT_SMALL;
 
 const MAX_CHAIN: usize = 3;
 /// Lines shown before the "..." badge.
@@ -101,7 +102,7 @@ const LINK_GAP: f32 = 10.0;
 const TAIL_LEN: f32 = 20.0;
 /// How far the tail tip reaches into the speaker's card, so the connection is unmistakable.
 const TAIL_BITE: f32 = 6.0;
-const FONT_SIZE: f32 = 11.0;
+const FONT_SIZE: f32 = crate::text_size::TEXT_NORMAL;
 /// Pointer travel (px) that turns a press into a drag; same as the radial menu's.
 const DRAG_MIN: f32 = 8.0;
 /// Opacity of a long tail's hairline.
@@ -133,6 +134,8 @@ pub struct DialogueEntry {
     pub text: String,
     pub at_secs: f64,
     pub is_question: bool,
+    /// A question's answers, as shown ("Yes, please", "No thanks"), so it can be read aloud and answered by number.
+    pub choices: Vec<String>,
 }
 
 /// Thread-safe, cloneable handle to the desk's chronological dialogue history.
@@ -280,13 +283,14 @@ impl DialogueLog {
         crate::var::note_change();
     }
 
-    pub(crate) fn mark_question(&self, seq: u64) {
+    pub(crate) fn mark_question(&self, seq: u64, choices: Vec<String>) {
         if seq == 0 {
             return;
         }
         if let Ok(mut v) = self.inner.lock() {
             if let Some(e) = v.iter_mut().find(|e| e.seq == seq) {
                 e.is_question = true;
+                e.choices = choices;
             }
         }
         crate::var::note_change();
@@ -422,7 +426,7 @@ impl Bubble {
             b.seq
         }).unwrap_or(0);
         if !choices.is_empty() {
-            self.log.mark_question(seq);
+            self.log.mark_question(seq, choices.iter().map(|(label, _)| label.to_string()).collect());
         }
         self
     }
@@ -508,8 +512,8 @@ impl Bubble {
             let question = !b.choices.is_empty();
             let life = match b.life {
                 Life::Default if question => Life::UntilClicked,
-                Life::Default => Life::Secs(DEFAULT_SECS),
-                ref l => l.clone(),
+                Life::Default => lingered(Life::Secs(DEFAULT_SECS)),
+                ref l => lingered(l.clone()),
             };
             Snap {
                 speaker: b.speaker,
@@ -526,6 +530,43 @@ impl Bubble {
 }
 
 const DEFAULT_SECS: f32 = 6.0;
+
+/// How long statements and thoughts stay up, as the reader prefers (a user preference, process-wide). It overrides
+/// the app's own timing too: the reader's pace wins. Questions always wait for an answer.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Linger {
+    /// About 60 % as long.
+    Short,
+    #[default]
+    Normal,
+    /// Twice as long.
+    Long,
+    /// Until clicked (or Enter on its focus).
+    UntilClicked,
+}
+
+thread_local! {
+    static LINGER: std::cell::Cell<Linger> = const { std::cell::Cell::new(Linger::Normal) };
+}
+
+/// Set the reader's linger (for the UI thread, where bubbles are timed).
+pub fn set_linger(l: Linger) {
+    LINGER.with(|c| c.set(l));
+}
+
+pub fn linger() -> Linger {
+    LINGER.with(std::cell::Cell::get)
+}
+
+/// A timed life, stretched or shrunk by the reader's `Linger`.
+fn lingered(life: Life) -> Life {
+    match (life, linger()) {
+        (Life::Secs(s), Linger::Short) => Life::Secs(s * 0.6),
+        (Life::Secs(s), Linger::Long) => Life::Secs(s * 2.0),
+        (Life::Secs(_), Linger::UntilClicked) => Life::UntilClicked,
+        (l, _) => l,
+    }
+}
 
 /// Copy of one bubble's state, read under its lock in one go.
 #[derive(Clone, Debug)]
@@ -607,6 +648,7 @@ impl Voice {
             kind,
             text,
             at_secs: -1.0,
+            choices: Vec::new(),
             is_question: false,
         });
         self.waker.wake();
@@ -916,7 +958,7 @@ impl BubbleLayer {
         }
         let now = self.now();
         let max_w = (viewport.x * 0.30).clamp(120.0, 320.0);
-        let size = FONT_SIZE * 1.15 * scale;
+        let size = FONT_SIZE * scale; // layout in screen pixels: the canvas will multiply by the same scale
 
         // Group live bubbles by speaker, oldest first.
         let mut chains: Vec<(Speaker, Vec<Bubble>)> = Vec::new();
@@ -1520,7 +1562,7 @@ impl BubbleLayer {
             if let Some(bc) = b.badge {
                 c.fill_circle(bc, BADGE_R + 1.0, [INK[0], INK[1], INK[2], b.alpha]);
                 c.fill_circle(bc, BADGE_R, [BADGE_YELLOW[0], BADGE_YELLOW[1], BADGE_YELLOW[2], b.alpha]);
-                c.text(FontRole::Mono, "...", Vec2::new(bc.x, bc.y - 1.5), 9.0, ink, Align::Center);
+                c.text(FontRole::Mono, "...", Vec2::new(bc.x, bc.y - 1.5), TEXT_SMALL, ink, Align::Center);
             }
             c.pop_clip();
             if b.question {
@@ -2007,8 +2049,9 @@ mod tests {
         use crate::widgets::{Label, Oscilloscope, ScopeVar};
         let mut desk = Desk::new();
         let sv = ScopeVar::new(400);
+        // Full-height trace: busy from top to bottom of the plot (a ±0.9 wave left a quiet strip a bubble fits in).
         for i in 0..400 {
-            sv.push(((i as f32) * 0.9).sin() * 0.9);
+            sv.push(((i as f32) * 0.9).sin() * 1.0);
         }
         desk.add(Oscilloscope::new("Busy scope", sv));
         let speaker = desk.add(WatchFace::new("Chrono", 745.0));

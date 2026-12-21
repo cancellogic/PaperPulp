@@ -9,6 +9,7 @@ use crate::piece::{Event, Fold, Key, Piece, Theme, Touch};
 use crate::plaid::Plaid;
 use crate::text::{Align, FontRole};
 use crate::var::{TextVar, Var};
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum InputMode {
@@ -234,7 +235,7 @@ impl TextInput {
         accent: [f32; 4],
     ) {
         let rad = if fold == Fold::Open { theme.radius } else { 7.0 };
-        let font_size: f32 = if fold == Fold::Open { 12.0 } else { 11.0 };
+        let font_size: f32 = TEXT_NORMAL;
         let line_h = (font_size * 1.75).max(20.0);
         let pad_x = 12.0;
         let header_bottom = rect.y + 30.0;
@@ -271,7 +272,7 @@ impl TextInput {
             FontRole::Ui,
             &self.title,
             Vec2::new(rect.x + pad_x, rect.y + 15.0),
-            12.0,
+            TEXT_LARGE,
             theme.ink,
             Align::Left,
         );
@@ -284,7 +285,7 @@ impl TextInput {
                 FontRole::Mono,
                 tag,
                 Vec2::new(rect.right() - pad_x, rect.y + 15.0),
-                10.5,
+                TEXT_NORMAL,
                 accent,
                 Align::Right,
             );
@@ -377,14 +378,14 @@ impl TextInput {
         c.push_clip(text_clip);
         if live_val.is_empty() {
             let ph_lines =
-                Self::wrap_lines(c, FontRole::Ui, &self.placeholder, font_size - 0.5, text_clip.w);
+                Self::wrap_lines(c, FontRole::Ui, &self.placeholder, font_size, text_clip.w);
             for (row, (_, _, line)) in ph_lines.iter().take(max_vis_rows).enumerate() {
                 let cy = text_clip.y + (row as f32 + 0.5) * line_h;
                 c.text(
                     FontRole::Ui,
                     line,
                     Vec2::new(text_clip.x, cy),
-                    font_size - 0.5,
+                    font_size,
                     theme.ink_muted,
                     Align::Left,
                 );
@@ -448,6 +449,12 @@ impl TextInput {
 }
 
 impl Piece for TextInput {
+    fn describe(&self) -> crate::describe::Description {
+        let text = self.text.get();
+        let shown = if text.is_empty() { format!("empty, {}", self.placeholder) } else { text };
+        crate::describe::Description::new(crate::describe::Role::TextField, self.title.clone()).value(shown)
+    }
+
     fn key(&mut self, key: Key, rect: Rect, fold: Fold) -> Touch {
         match key {
             // Enter engages the field (typing goes to it); Escape inside lets go again.
@@ -605,7 +612,7 @@ impl Piece for TextInput {
                     FontRole::Ui,
                     &self.title,
                     Vec2::new(rect.x + 12.0, rect.y + 15.0),
-                    12.0,
+                    TEXT_LARGE,
                     theme.ink_muted,
                     Align::Left,
                 );
@@ -618,7 +625,7 @@ impl Piece for TextInput {
                         FontRole::Mono,
                         tag,
                         Vec2::new(rect.right() - 12.0, rect.y + 15.0),
-                        10.5,
+                        TEXT_NORMAL,
                         accent,
                         Align::Right,
                     );
@@ -644,7 +651,7 @@ impl Piece for TextInput {
                     FontRole::Mono,
                     &readout_text,
                     Vec2::new(readout_rect.x, readout_rect.center().y),
-                    13.0,
+                    TEXT_NORMAL,
                     readout_col,
                     Align::Left,
                 );
@@ -679,7 +686,7 @@ impl Piece for TextInput {
                 );
 
                 let text_clip = field.inset(8.0, 2.0);
-                let font_size = 13.0;
+                let font_size = TEXT_NORMAL;
                 let prefix_chars = self.cursor.min(live_val.chars().count());
                 let prefix_byte = Self::char_to_byte(&live_val, prefix_chars);
                 let caret_offset_x = c.measure_text(FontRole::Mono, &live_val[..prefix_byte], font_size).x;
@@ -691,7 +698,7 @@ impl Piece for TextInput {
                         FontRole::Ui,
                         &self.placeholder,
                         Vec2::new(text_clip.x, text_clip.center().y),
-                        12.0,
+                        TEXT_NORMAL,
                         theme.ink_muted,
                         Align::Left,
                     );
@@ -734,7 +741,7 @@ impl Piece for TextInput {
                 // Tall enough: keep the field's name above it, and a well to type in (the name is how a user tells
                 // two fields apart; a placeholder vanishes once they type).
                 let field = if rect.h >= 44.0 {
-                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.y + 11.0), 10.5, theme.ink_muted, Align::Left);
+                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.y + 11.0), TEXT_LARGE, theme.ink_muted, Align::Left);
                     let fh = (rect.h - 28.0).clamp(16.0, 30.0);
                     let well = Rect::new(rect.x + 7.0, rect.bottom() - fh - 6.0, (rect.w - 14.0).max(10.0), fh);
                     c.fill_rounded_rect(well, 5.0, theme.track);
@@ -745,13 +752,13 @@ impl Piece for TextInput {
                 let clip = field.inset(8.0, 2.0);
                 c.push_clip(clip);
                 if live_val.is_empty() {
-                    c.text(FontRole::Ui, &self.placeholder, Vec2::new(clip.x, clip.center().y), 11.0, theme.ink_muted, Align::Left);
+                    c.text(FontRole::Ui, &self.placeholder, Vec2::new(clip.x, clip.center().y), TEXT_NORMAL, theme.ink_muted, Align::Left);
                     if focused && self.blink < 0.5 {
                         c.fill_rect(Rect::new(clip.x, clip.center().y - 7.0, 1.5, 14.0), accent);
                     }
                 } else {
                     // Scroll so the caret stays in view, as the open field does.
-                    let size = 11.5;
+                    let size = TEXT_NORMAL;
                     let upto = Self::char_to_byte(&live_val, self.cursor.min(live_val.chars().count()));
                     let caret_x = c.measure_text(FontRole::Mono, &live_val[..upto], size).x;
                     let scroll = (caret_x - (clip.w - 6.0)).max(0.0);
@@ -765,7 +772,7 @@ impl Piece for TextInput {
             Fold::Spine => {
                 c.fill_rounded_rect(rect, 5.0, theme.spine);
                 c.stroke_rounded_rect(rect, 5.0, 1.0, if focused { accent } else { theme.rim });
-                c.text(FontRole::Mono, "T", rect.center(), 12.0, accent, Align::Center);
+                c.text(FontRole::Mono, "T", rect.center(), TEXT_NORMAL, accent, Align::Center);
             }
             Fold::Pip => {
                 c.fill_circle(

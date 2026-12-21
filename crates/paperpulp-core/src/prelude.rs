@@ -12,6 +12,7 @@ pub use crate::piece::{BoundPiece, Event, Fold, Key, Piece, Theme, Touch};
 pub use crate::plaid::{Plaid, Sett};
 pub use crate::radial::{RadialAction, RadialNode, RadialTrigger, RadialVar};
 pub use crate::text::{Align, FontRole};
+pub use crate::text_size::{TEXT_HUGE, TEXT_LARGE, TEXT_NORMAL, TEXT_SMALL, TEXT_TINY};
 pub use crate::var::{ListVar, PulseVar, TextVar, Var};
 pub use crate::widgets::{
     BarMeter, Book, Button, CabinProgress, ProgressForm, ChartVar, ColorWheel, CycleButton, Dial, DialGauge,

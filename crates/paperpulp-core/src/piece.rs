@@ -53,6 +53,10 @@ pub enum Key {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// Open or close the reader's preferences (Cmd+, on macOS, Ctrl+, elsewhere).
+    Preferences,
+    /// Read the focused piece aloud, or stop reading (Cmd/Ctrl+Shift+R).
+    ReadAloud,
     Char(char),
 }
 
@@ -97,7 +101,8 @@ pub struct Theme {
     pub accent: [f32; 4],
     pub brass: [f32; 4],
     pub radius: f32,
-    /// Global readable text scale (Ctrl+/Ctrl-/Ctrl+0), clamped to 0.75..=2.5.
+    /// The reader's text size (Cmd/Ctrl + and −, 0 to reset), a multiplier on the whole type scale
+    /// (`text_size`), 0.5..=2.5.
     pub text_scale: f32,
 }
 
@@ -159,6 +164,12 @@ pub trait Piece {
         Touch::NONE
     }
 
+    /// This piece in words, for Read aloud and screen readers (see `describe`). The default names it by its title;
+    /// pieces with a value, a state or text to read say more.
+    fn describe(&self) -> crate::describe::Description {
+        crate::describe::Description::new(crate::describe::Role::Generic, self.title())
+    }
+
     /// Does this piece take files dropped on the window (an `InTray`)?
     fn accepts_files(&self) -> bool {
         false
@@ -206,6 +217,13 @@ pub trait Piece {
     /// Hosts sleep for the desk-wide minimum.
     fn next_frame_in(&self) -> f32 {
         f32::INFINITY
+    }
+
+    /// How much of this piece's size is words, 0..=1: how fast its `size_hint` grows with the reader's text size.
+    /// 1 (the default) = all words (a switch, a button, a book): it asks for twice the room at twice the text. An
+    /// instrument is mostly drawing sized to itself (a dial face, a trace), so only its title row grows: 0.2 or so.
+    fn wordiness(&self) -> f32 {
+        1.0
     }
 
     /// How much of its accordion's space this piece wants, relative to its normal share (`1.0`).

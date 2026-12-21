@@ -22,6 +22,8 @@ use crate::testkit::Framebuffer;
 use crate::text::{Align, FontRole, TextEngine};
 use crate::var::{note_change, Var};
 use crate::wake::Waker;
+use crate::text_size::TEXT_SMALL;
+use crate::pages::header_row;
 
 const CMD_SAVE_VALUES: &str = "plotter.save.values";
 const CMD_SAVE_PLOT: &str = "plotter.save.plot";
@@ -320,7 +322,7 @@ impl XyPlotter {
         let accent = self.trace_color(theme);
         c.fill_rounded_rect(rect, theme.radius, theme.sheet);
         c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
-        c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), 11.5, theme.accent, Align::Left);
+        let title_at = Vec2::new(rect.x + 12.0, rect.y + 15.0); // drawn with the readout (`header_row`)
 
         let plot = Rect::new(rect.x + 12.0, rect.y + 26.0, (rect.w - 24.0).max(12.0), (rect.h - 38.0).max(12.0));
         c.fill_rounded_rect(plot, 6.0, theme.desk);
@@ -366,7 +368,7 @@ impl XyPlotter {
                     let vy = yb.0 + ((plot.bottom() - hp.y) / plot.h.max(1.0)) * (yb.1 - yb.0);
                     c.pop_clip();
                     let txt = format!("({vx:.2}, {vy:.2})");
-                    c.text(FontRole::Mono, &txt, Vec2::new(right_x, rect.y + 15.0), 9.5, theme.brass, Align::Right);
+                    header_row(c, &self.title, title_at, theme.accent, &txt, right_x, theme.brass);
                     return;
                 }
             }
@@ -377,7 +379,7 @@ impl XyPlotter {
         } else {
             format!("{} pts", pts.len())
         };
-        c.text(FontRole::Mono, &count_txt, Vec2::new(right_x, rect.y + 15.0), 9.5, theme.ink_muted, Align::Right);
+        header_row(c, &self.title, title_at, theme.accent, &count_txt, right_x, theme.ink_muted);
     }
 
     fn commit_save(&mut self, raw: &str, kind: PlotSaveKind, pts: Vec<(f32, f32)>) {
@@ -426,6 +428,14 @@ impl XyPlotter {
 }
 
 impl Piece for XyPlotter {
+    fn wordiness(&self) -> f32 {
+        0.2 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        crate::describe::Description::new(crate::describe::Role::Chart, self.title().to_string())
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -554,7 +564,7 @@ impl Piece for XyPlotter {
                     c.stroke_polyline(&mapped, 1.4, accent);
                 }
                 let first: String = self.title.chars().take(1).collect();
-                c.text(FontRole::Mono, &first, Vec2::new(rect.center().x, rect.y + 8.0), 9.0, theme.ink_muted, Align::Center);
+                c.text(FontRole::Mono, &first, Vec2::new(rect.center().x, rect.y + 8.0), TEXT_SMALL, theme.ink_muted, Align::Center);
             }
             Fold::Compact | Fold::Open => {
                 self.draw_plot_body(c, rect, theme, &pts, false);
@@ -708,17 +718,13 @@ impl Oscilloscope {
 
         c.fill_rounded_rect(rect, theme.radius, theme.sheet);
         c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
-        c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), 11.5, theme.accent, Align::Left);
-
         let right_x = if for_export { rect.right() - 12.0 } else { rect.right() - 32.0 };
-        if let Some(&cur) = samples.last() {
-            let txt = if self.held.is_some() && !for_export {
-                format!("HOLD {cur:+.2}")
-            } else {
-                format!("{cur:+.2}")
-            };
-            c.text(FontRole::Mono, &txt, Vec2::new(right_x, rect.y + 15.0), 9.5, trace_col, Align::Right);
-        }
+        let txt = match samples.last() {
+            Some(&cur) if self.held.is_some() && !for_export => format!("HOLD {cur:+.2}"),
+            Some(&cur) => format!("{cur:+.2}"),
+            None => String::new(),
+        };
+        header_row(c, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), theme.accent, &txt, right_x, trace_col);
 
         let screen = Rect::new(rect.x + 12.0, rect.y + 26.0, (rect.w - 24.0).max(12.0), (rect.h - 38.0).max(12.0));
         c.fill_rounded_rect(screen, 6.0, [0.05, 0.08, 0.08, 1.0]);
@@ -806,6 +812,14 @@ impl Oscilloscope {
 }
 
 impl Piece for Oscilloscope {
+    fn wordiness(&self) -> f32 {
+        0.2 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        crate::describe::Description::new(crate::describe::Role::Chart, self.title().to_string())
+    }
+
     fn title(&self) -> &str {
         &self.title
     }

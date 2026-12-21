@@ -318,7 +318,7 @@ pub(crate) const CMD_SMALLER: &str = "pages.text_smaller";
 pub(crate) const CMD_COPY_PAGE: &str = "pages.copy_page";
 pub(crate) const CMD_COPY_ALL: &str = "pages.copy_all";
 pub(crate) const CMD_SAVE: &str = "pages.save";
-/// Each Text +/- step, and the print range.
+/// Each Size > Larger / Smaller step, and the print range.
 const PRINT_STEP: f32 = 1.15;
 const PRINT_RANGE: (f32, f32) = (0.7, 2.3);
 
@@ -464,8 +464,14 @@ impl Reader {
             RadialNode::leaf(close, CMD_CLOSE).with_glyph(glyph::close),
             RadialNode::leaf("Prior page", CMD_PRIOR).with_glyph(glyph::undo),
             RadialNode::leaf("Next page", CMD_NEXT).with_glyph(glyph::page_turn),
-            RadialNode::leaf("Text +", CMD_BIGGER).with_glyph(glyph::zoom).with_glyph_state(0),
-            RadialNode::leaf("Text -", CMD_SMALLER).with_glyph(glyph::zoom).with_glyph_state(1),
+            RadialNode::branch(
+                "Size",
+                vec![
+                    RadialNode::leaf("Larger", CMD_BIGGER).with_glyph(glyph::zoom).with_glyph_state(0),
+                    RadialNode::leaf("Smaller", CMD_SMALLER).with_glyph(glyph::zoom).with_glyph_state(1),
+                ],
+            )
+            .with_glyph(glyph::zoom),
             RadialNode::leaf("Copy page", CMD_COPY_PAGE).with_glyph(glyph::copy),
             RadialNode::leaf("Copy all", CMD_COPY_ALL).with_glyph(glyph::copy).with_glyph_state(1),
             RadialNode::leaf("Save .txt", CMD_SAVE).with_glyph(glyph::save),
@@ -610,4 +616,44 @@ pub(crate) fn menu_star(c: &mut dyn Canvas, at: Vec2, ink: [f32; 4]) {
     c.fill_circle(at, 10.0, ink);
     c.fill_circle(at, 9.0, [0.98, 0.80, 0.10, 1.0]);
     crate::widgets::gauge::draw_star(c, at, 5.5, [0.10, 0.10, 0.12, 1.0]);
+}
+
+/// A piece's header row: the title (Large, left at `title_at`) and a readout (Small mono, ending at `right_x`).
+///
+/// Roadmap: one line when both fit. Otherwise a readout with a space ("59 PSI", "0 pts") stacks its number over the
+/// rest, halving its width (the corner under a header is usually free: a round face, a plot's margin). If the title
+/// still meets the wider of the readout's lines, the title is cut short with "…": the readout is the live value, the
+/// title can be read in full elsewhere (spoken, the star menu's banner).
+pub(crate) fn header_row(
+    c: &mut dyn Canvas,
+    title: &str,
+    title_at: Vec2,
+    title_col: [f32; 4],
+    readout: &str,
+    right_x: f32,
+    readout_col: [f32; 4],
+) {
+    use crate::text_size::{fit_width, TEXT_LARGE, TEXT_SMALL};
+    let gap = 10.0;
+    let y = title_at.y;
+    let title_w = c.measure_text(FontRole::Ui, title, TEXT_LARGE).x;
+    let one_w = c.measure_text(FontRole::Mono, readout, TEXT_SMALL).x;
+    let readout_w = if readout.is_empty() {
+        0.0
+    } else if title_at.x + title_w + gap + one_w <= right_x {
+        c.text(FontRole::Mono, readout, Vec2::new(right_x, y), TEXT_SMALL, readout_col, Align::Right);
+        one_w
+    } else if let Some((first, rest)) = readout.trim().split_once(' ') {
+        let line = c.measure_text(FontRole::Mono, "0", TEXT_SMALL).y;
+        let rest = rest.trim_start();
+        c.text(FontRole::Mono, first, Vec2::new(right_x, y), TEXT_SMALL, readout_col, Align::Right);
+        c.text(FontRole::Mono, rest, Vec2::new(right_x, y + line), TEXT_SMALL, readout_col, Align::Right);
+        c.measure_text(FontRole::Mono, first, TEXT_SMALL).x.max(c.measure_text(FontRole::Mono, rest, TEXT_SMALL).x)
+    } else {
+        c.text(FontRole::Mono, readout, Vec2::new(right_x, y), TEXT_SMALL, readout_col, Align::Right);
+        one_w
+    };
+    let room = right_x - if readout_w > 0.0 { readout_w + gap } else { 0.0 } - title_at.x;
+    let shown = fit_width(c, FontRole::Ui, title, TEXT_LARGE, room);
+    c.text(FontRole::Ui, &shown, title_at, TEXT_LARGE, title_col, Align::Left);
 }

@@ -6,6 +6,7 @@ use crate::geom::{Rect, Vec2};
 use crate::motion::Impulse;
 use crate::piece::{Event, Fold, Key, Piece, Theme, Touch};
 use crate::text::{Align, FontRole};
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL};
 
 #[derive(Clone, Debug)]
 pub struct KeyCap {
@@ -170,7 +171,7 @@ impl Piece for KeyDeck {
                         FontRole::Ui,
                         &self.title,
                         Vec2::new(rect.x + 12.0, rect.y + 14.0),
-                        12.5,
+                        TEXT_LARGE,
                         theme.ink_muted,
                         Align::Left,
                     );
@@ -208,7 +209,7 @@ impl Piece for KeyDeck {
                             FontRole::Mono,
                             &cap.legend,
                             cr.center(),
-                            if fold == Fold::Open { 12.0 } else { 10.5 },
+                            TEXT_NORMAL,
                             if cap.lit { theme.accent } else { theme.ink },
                             Align::Center,
                         );

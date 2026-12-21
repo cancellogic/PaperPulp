@@ -22,6 +22,7 @@ use crate::motion::Impulse;
 use crate::piece::{Event, Fold, Key, Piece, Theme, Touch};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
+use crate::text_size::{TEXT_NORMAL, TEXT_SMALL};
 
 /// Compact stackable hand-to-ear button that pops open the desk's book-like dialogue log.
 ///
@@ -64,6 +65,11 @@ impl WhatButton {
 }
 
 impl Piece for WhatButton {
+    fn describe(&self) -> crate::describe::Description {
+        let n = self.log.len();
+        crate::describe::Description::new(crate::describe::Role::Button, self.label.clone()).value(format!("{n} things said")).clickable()
+    }
+
     fn title(&self) -> &str {
         &self.label
     }
@@ -205,7 +211,7 @@ impl Piece for WhatButton {
                         FontRole::Mono,
                         &count_str,
                         bc,
-                        if compact { 7.8 } else { 8.4 },
+                        TEXT_SMALL,
                         [0.98, 0.97, 0.94, 1.0],
                         Align::Center,
                     );
@@ -629,7 +635,7 @@ impl DialogueSheet {
             FontRole::Mono,
             &page_summary,
             Vec2::new(icon_rect.right() + 7.0, card.y + header_h * 0.5),
-            10.2,
+            TEXT_NORMAL,
             [0.95, 0.92, 0.84, 1.0],
             Align::Left,
         );
@@ -644,7 +650,7 @@ impl DialogueSheet {
                 FontRole::Mono,
                 &self.stamp_text,
                 Vec2::new(prev_r.x - 8.0, card.y + header_h * 0.5),
-                9.5,
+                TEXT_SMALL,
                 brass_col,
                 Align::Right,
             );
@@ -673,7 +679,7 @@ impl DialogueSheet {
         for (r, label) in [(save_r, "Save"), (copy_r, "Copy"), (clear_r, "Clear")] {
             c.fill_rounded_rect(r, 4.0, [0.96, 0.94, 0.88, 1.0]);
             c.stroke_rounded_rect(r, 4.0, 1.0, cover_rim);
-            c.text(FontRole::Mono, label, r.center(), 9.6, paper_ink, Align::Center);
+            c.text(FontRole::Mono, label, r.center(), TEXT_SMALL, paper_ink, Align::Center);
         }
 
         // Close button with crisp vector X
@@ -811,7 +817,7 @@ fn draw_book_page(
             FontRole::Ui,
             "Quiet desk - bubbles are logged here as they speak.",
             body.center(),
-            10.5,
+            TEXT_NORMAL,
             paper_muted,
             Align::Center,
         );
@@ -825,7 +831,7 @@ fn draw_book_page(
                         FontRole::Mono,
                         time,
                         Vec2::new(margin_x - 5.0, y),
-                        8.8,
+                        TEXT_SMALL,
                         paper_muted,
                         Align::Right,
                     );
@@ -846,7 +852,7 @@ fn draw_book_page(
                         FontRole::Mono,
                         &tag,
                         Vec2::new(dot_x + 7.5, y),
-                        9.8,
+                        TEXT_SMALL,
                         paper_ink,
                         Align::Left,
                     );
@@ -857,7 +863,7 @@ fn draw_book_page(
                         FontRole::Ui,
                         line,
                         Vec2::new(margin_x + 7.5, y),
-                        10.6,
+                        TEXT_NORMAL,
                         paper_ink,
                         Align::Left,
                     );
@@ -875,7 +881,7 @@ fn draw_book_page(
         FontRole::Mono,
         &page_num.to_string(),
         Vec2::new(folio_x, page.bottom() - 9.0),
-        9.0,
+        TEXT_SMALL,
         paper_muted,
         folio_align,
     );

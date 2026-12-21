@@ -9,6 +9,7 @@ use crate::geom::{Rect, Vec2};
 use crate::piece::{Event, Key, Theme, Touch};
 use crate::testkit::Framebuffer;
 use crate::text::{Align, FontRole};
+use crate::text_size::{TEXT_NORMAL, TEXT_SMALL};
 
 /// Outcome of handling one `Event` on an open `SaveSheet`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,7 +200,7 @@ impl SaveSheet {
             FontRole::Ui,
             &self.heading,
             Vec2::new(g.panel.x + 8.0, g.panel.y + 13.0),
-            10.5,
+            TEXT_NORMAL,
             theme.brass,
             Align::Left,
         );
@@ -213,7 +214,7 @@ impl SaveSheet {
             (g.clear.x - g.input.x - 8.0).max(4.0),
             g.input.h,
         );
-        let font_size = 9.5;
+        let font_size = TEXT_NORMAL;
         let prefix_end = self.byte_index(self.cursor);
         let caret_raw_x = c.measure_text(FontRole::Mono, &self.filename[..prefix_end], font_size).x;
         let scroll_x = (caret_raw_x - (text_area.w - 3.0).max(0.0)).max(0.0);
@@ -259,18 +260,18 @@ impl SaveSheet {
                 FontRole::Ui,
                 "Enter to save · Esc to cancel",
                 Vec2::new(g.panel.center().x, (g.input.bottom() + g.save_btn.y) * 0.5),
-                8.5,
+                TEXT_SMALL,
                 theme.ink_muted,
                 Align::Center,
             );
         }
 
         c.fill_rounded_rect(g.save_btn, 4.0, theme.accent);
-        c.text(FontRole::Ui, "Save", g.save_btn.center(), 10.5, theme.desk, Align::Center);
+        c.text(FontRole::Ui, "Save", g.save_btn.center(), TEXT_NORMAL, theme.desk, Align::Center);
 
         c.fill_rounded_rect(g.cancel_btn, 4.0, theme.spine);
         c.stroke_rounded_rect(g.cancel_btn, 4.0, 1.0, theme.rim);
-        c.text(FontRole::Ui, "Cancel", g.cancel_btn.center(), 10.5, theme.ink, Align::Center);
+        c.text(FontRole::Ui, "Cancel", g.cancel_btn.center(), TEXT_NORMAL, theme.ink, Align::Center);
         c.pop_clip();
     }
 }
@@ -402,7 +403,7 @@ pub fn draw_stamp(c: &mut dyn Canvas, rect: Rect, theme: &Theme, msg: &str) {
     c.fill_rounded_rect(r, 4.0, theme.pocket);
     c.stroke_rounded_rect(r, 4.0, 1.0, theme.brass);
     c.push_clip(r.inset(4.0, 0.0));
-    c.text(FontRole::Mono, msg, r.center(), 8.5, theme.ink, Align::Center);
+    c.text(FontRole::Mono, msg, r.center(), TEXT_SMALL, theme.ink, Align::Center);
     c.pop_clip();
 }
 

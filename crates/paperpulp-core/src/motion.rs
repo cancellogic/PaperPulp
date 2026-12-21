@@ -1,5 +1,22 @@
 //! Interruptible analogue motion primitives ("touch wins" — never blocks input).
 
+use std::cell::Cell;
+
+thread_local! {
+    static REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The reader asked for less motion (a user preference): springs arrive at once, nothing breathes, and alarms glow
+/// steadily instead of flashing. Held for the UI thread (like `var::changes`), so every piece there honours it
+/// without being told.
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.with(Cell::get)
+}
+
+pub fn set_reduce_motion(on: bool) {
+    REDUCE_MOTION.with(|r| r.set(on));
+}
+
 /// Frame interval for "breathing" hints (tabs, hub glyphs): a gentle 6 fps is plenty for a hint
 /// that something opens or closes, and keeps an otherwise idle desk from redrawing at full rate.
 pub const BREATH_FRAME: f32 = 1.0 / 6.0;
@@ -44,6 +61,11 @@ impl Spring {
     }
 
     pub fn step(&mut self, dt: f32) {
+        if reduce_motion() {
+            self.value = self.target;
+            self.vel = 0.0;
+            return;
+        }
         let dt = dt.clamp(0.0, 0.05);
         if dt == 0.0 {
             return;

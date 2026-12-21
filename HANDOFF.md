@@ -623,6 +623,187 @@ samples, so `set_samples` (one bump per batch) could also desync the paper from 
   holder aligned to the repo's. `repository` in Cargo.toml.
 - Not done (user's call): `cargo fmt` reports ~900 diffs at default width (~370 with max_width 120 + "Max").
 
+## Session 26: accessibility, Read aloud, reader preferences (2026-12-19)
+- Built on GitHub HEAD fc429bb ("cleanup"). User design talk first: what VoiceOver should *say* ("Gauge three
+  thinks…", "Gauge two says…"), numbered star menus, Read aloud as a user preference, a prefs panel by glyph and
+  shortcut. No bundled voice (SAM is legally murky, espeak-ng is GPL; every OS ships a voice). Prefs per *person*
+  (my lean; user didn't object).
+- **Star menus:** `radial::key_for_petal / petal_for_key`; 1..9, 0 pick petals; numeral tabs drawn;
+  `RadialWheel::spoken_items`.
+- **Descriptions:** `describe.rs` (`Role`, `Description`, `spoken`, `read_out`); `Piece::describe` default is the
+  title; implemented for Button, CycleButton, Label, ToggleSwitch, RockerSwitch, LedLight, ScrubNumber, Slider, Dial,
+  DialGauge (alarm words), WatchFace, TextInput, InTray, Teleprinter (last run as text), Book / Notebook (open pages),
+  BarMeter, CabinProgress, DigitalReadout, Wafer / Guard / Lockout switches, charts, WhatButton, Accordion (group).
+  Not yet: KeyDeck, ColorWheel, Loom, Polygon, TShirtPalette, LightnessLanes (title only).
+- **Prefs:** `user_prefs.rs` (`UserPrefs`, `ReadAloud`, load/save/apply; `PrefsPanel` pocket: Read aloud + 2×2 kinds,
+  Speech rate, Hear a sample, Text size, Bubbles stay, Reduce motion). `Desk::load_user_prefs / set_user_prefs /
+  add_prefs_panel / toggle_prefs / prefs_open`; Ctrl+/- now saved. `motion::reduce_motion` (springs snap, no breathing,
+  gauge alarms steady) and `bubble::Linger` (stretches timed bubbles, overrides app timing) are thread-local.
+  `Pocket::tab_glyph / with_tab_glyph / tab_hidden`. `prefs::private_config_root` now pub(crate).
+- **Speech:** `speech.rs` outbox (`say`, `SpeechKind`, `Utterance`, `spoken_entry`); `DialogueEntry.choices` added
+  (questions read with numbered answers); DialGauge announces entering alarm. `Desk::set_narrator`,
+  `set_screen_reader_active`, `take_screen_reader_lines`, `describe_focus`, `read_focused`. No voice + a requested
+  reading → a popup saying how to get one.
+- **Access tree:** `access.rs` (`AccessTree`, `AccessNode`, `AccessAction`, ROOT_ID / LIVE_ID); `Desk::access_tree`,
+  `access_action` (injects Space / + / -). `Rect::union`.
+- **Desktop:** `voice.rs` (Engine::find, command building, one thread, interrupt / newest-wins); `access_host.rs`
+  (AccessKit 0.25 TreeUpdate, live region); `HostEvent` user events (Wake / Access); window created hidden, adapter,
+  then shown; default features now `clipboard` + `accessibility` (accesskit_winit 0.34, matches winit 0.30.13).
+  `DesktopApp::new` loads prefs, adds the ⚙ tab, installs the system voice; `without_prefs_tab()`. Keys:
+  Cmd/Ctrl+, → Preferences; Cmd/Ctrl+Shift+R → ReadAloud.
+- Library polish found by rendering the panel: compact ScrubNumber puts its title inline in the well when short;
+  glyph-less CycleButton shows its title (above, or inline when short).
+- My mistakes: a test assumed "fourth" was speaking when it was still waiting (the code was right); four switches in a
+  row folded two to dots (2×2 now); filled the disk with copies of build folders (deleted my own scratch copies).
+- **Unverified (no display, no screen reader here):** VoiceOver on the M5 (Cmd+F5), `say` actually speaking, the
+  AccessKit bounds scale on Retina, Linux D-Bus / Orca. Compile time on the Pi will grow a little (zbus for AT-SPI).
+- Tests: 192 core (+17), desktop 4 lib + 4 example.
+
+## Session 26b: star menus redrawn, books read on (2026-12-20)
+- User tested session 26 on the M5: "VoiceOver mostly seems to work"; books read only the first page; radials too tight,
+  "picofont"; merge Text + / Text − into a Size petal. Then designed the petal: "white small text on a dark gray
+  background with a circle-sized … black number". Liked the mockup: "the dark text is nearly perfect"; labels 20 %
+  bigger; yes to a dark scrim; gauge's SIZE/size competes with Size, so DIGITAL / digital instead.
+- Not pushed to GitHub yet (user tested the zip locally, no changes); this builds on my session-26 copy.
+- **Petals** (radial.rs): one numeral, `pr * 1.55`, black at 30 % (42 % hovered), behind a white label (Ui,
+  `pr * 0.36` clamped 12.5..16.5, shrunk only if a word would spill past 1.74 pr), up to two lines
+  (`wrap_petal_label`), glyph above when present. Gone: the number badge, the two-letter initials, the external label
+  pills. Bigger: petals 54 / 46 / 44 px for ≤4 / ≤6 / more petals (was 31), menu out to 210 px (was 148), ring ≥ 120.
+  Scrim 0.62 (was 0.42). Not yet: menus don't grow with text size (user didn't say; ask).
+- **Size petal:** books, notebooks (pages.rs `menu_star`) and the teleprinter: Size → Larger / Smaller (no Normal; the
+  user's words were "larger smaller"). Gauge: `DIGITAL` / `digital` (was SIZE / size).
+- **Books read on:** `Description.more_text` (Book / Notebook: open page to the end); `read_out` prefers it.
+  `Actions.pages` (`pageable()`): Book, Notebook, Teleprinter. `AccessAction::NextPage / PreviousPage`; AccessKit
+  ScrollDown / ScrollUp map to them, and Increment / Decrement on pageable pieces turn pages (Page Down / Up).
+- Tests: 193 core (+1: book reads on and turns pages for a screen reader); book / notebook / gauge tests follow the
+  new menus (notebook test now picks Size → Larger with the number keys 4, 1).
+
+## Session 26c: no console window on Windows (2026-12-21)
+- User: double-clicking `bookshelf.exe` on Windows opened a black window as well as the app. That's the console every
+  Rust program gets by default. Every example now starts with
+  `#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]` (release builds only, so debug
+  builds keep panics visible); README "Shipping on Windows" tells app authors to do the same. Untested on Windows
+  here (no Windows machine); the attribute is ignored on macOS / Linux.
+- Still open from 26b: the type-scale sweep (one body / note / title scale, a readable floor, star menus growing
+  with Cmd+). Waiting on the user: full sweep or menus only, and body ≈ 12.5?
+
+## Session 26d: one type scale, sized by the reader (2026-12-21)
+- User agreed: one scale, readable floor, Cmd+ scales everything (menus too), instruments exempt, star labels body
+  size, body 12. Their ladder: first 0.6 / 0.8 / 1 / 1.5 / 2, then (asking whether a style guide knew better)
+  0.66 / 0.8 / 1 / 1.2 / 1.5. Took the second: it is the standard 1.2-step ladder, and Large 1.2 fits titles in
+  headers. Also: "keen eyes might find 12 childishly large; a low-res screen might want 6": range now 0.5..2.5.
+- **Confession:** I'd told the user today's 10.5 "reads small"; the canvas secretly multiplied by 1.15, so it was
+  12.1 px. Removed the multiplier; body 12 = roughly today's labels.
+- **Built:** `text_size.rs` (TEXT_TINY..TEXT_HUGE, BODY_PX, SCALE_MIN/MAX, `clamp_scale`, `instrument`);
+  `Canvas::text_scale()`; every widget's literal sizes moved onto the scale (script: < 10 → Small, 10..13.5 →
+  Normal; titles `&self.title` → Large; Button words → Large; compact inline title+value rows stay Normal).
+  Hand-done: gauge face (instrument), book spine (fits spine), shirt stripe (fits stripe), page text (Normal),
+  teleprinter FONT (Normal), text inputs / filename boxes (Normal), InTray names. Bubbles: dropped their own 1.15.
+  Prefs panel shows Text size in px (6..30). Star menus: `set_text_scale` every frame; petals 50 / 44 / 42 × scale;
+  numeral divides the scale back out; title pill measured.
+- `PAPERPULP_SNAPSHOT=path` (+ `PAPERPULP_TEXT_SCALE`) in `DesktopApp::run`: headless PNG, no window. Used it for
+  before / after / 0.5× / 2× renders of every example.
+- **Found at 2× (not fixed, ask the user):** header bars and piece sizes don't grow, so titles overflow headers and
+  collide with readouts ("Chart Rec59 PSI"), "Redline" spills, the Freq stepper overlaps. Pre-existing (Cmd+ always
+  scaled text), now visible. Needs layout to respond to text size: shared header height, piece minimums.
+  Teleprinter ignores Cmd+ (its paper fits columns to its width; its own Size petal works). Ask whether intended.
+- Test changes: bubble "calm space" test's sine now fills its plot (a ±0.9 wave left a calm strip the smaller bubble
+  fitted, correctly by the busyness measure). New: scale ratios, instrument text, star menu growth, Cmd− to 0.5.
+  196 core tests.
+
+## Session 26e: Chart Rec header, rocker LEDs (2026-12-21)
+- User: "much cleaner", except Chart Rec's "59 PSI" colliding with its title at 2×; suggested wrapping 59 / PSI.
+  Built `RotaryChart::draw_header`: one line if it fits, else number over unit (the round platter leaves that
+  corner free), and only then the title is cut with "…" (`text_size::fit_width`, new, for the other headers next).
+- User: toggles need "a flat green led underline … 1/10 the height of the LO button and match the length".
+  `controls::led_bar` (unlit dark-green glass ↔ lit green with a two-step glow), drawn under both halves of
+  `RockerSwitch`, following its tilt spring. Removed the old little amber dot on HI (the LED says it now).
+  Only the rocker so far: ask whether ToggleSwitch (Power) and other two-state pieces should get one.
+
+## Decided, not built: layout that makes room for the reader's text (2026-12-21)
+- User asked whether `with_marks` takes any words: yes, any text; at 1× a half fits 5 mono letters (41 px), at 2× two.
+  User floated `.shrinky()` and saw the trap themselves ("blooming subtle design horror": .bold(), .decidelayout()).
+  Agreed rule: builder methods say *what* a piece is, never *how* to lay it out.
+- Agreed plan:
+  1. Pieces size themselves from their words at the reader's text size. Rocker first: halves equal, both as wide as
+     the longer mark (mono, so width = chars × advance × size; no measuring pass). Needs `size_hint` to know the
+     reader's text scale: the same plumbing the general 2× fix needs (header heights, piece minimums).
+     User: "rubber band stacked boxes toward same sizes": a column of stacked pieces should pull toward one width
+     (springy), not go ragged when one piece asks for more. Confirm that reading with the user.
+  2. When the window can't give the room, fold (Open → Compact → Spine → Pip), never shrink text. One desk rule.
+  3. Docs: marks are switch legends, 1–5 characters. Debug builds warn once on a longer mark (user: "a warn emit
+     makes fixes easy for the coder").
+- No condensed font (undoes Hyperlegible's wide letters). Both marks always the same size.
+- User confirmed: column width cohesion (stacked pieces spring toward one column width). Keep the amber border on
+  HI ("isn't distracting"). LEDs stay green on both sides: no per-side or programmable LED colours (same what/how
+  reasoning). If ever wanted, the acceptable form is meaning, not colour: e.g. marking the true side as a caution.
+- Still open: Power slide switch and other two-way switches get the LED bar?
+- **Teleprinter, agreed design** (found: it squeezed 80 columns into the card, ~7 px text on a 400 px card):
+  print at the reader's Normal mono, never scaled to fit; 80 columns is the width it *asks* for. Store logical lines,
+  wrap/clip at draw time (cached per width and size); copy/save return exactly what was printed.
+  User: "I kind of hate wrap": default is no wrap, lines that don't fit **fade out at the right edge**. Wrap is a
+  star-menu toggle (menu has 6 petals, so it becomes the 7th; case-as-state like DIGITAL/digital?). When it wants
+  room, neighbours fold to give it ("fold other UI elements if available"); focus vs engage still to settle.
+  "This is no win": a window too small for the output is allowed; we do our best.
+  Spine (folded flat): the newest printed text streams along it like ticker tape, printed like the bookshelf's
+  book spines, so you can tell it's printing at a glance. Reduce motion: no streaming, newest text shown still.
+
+## Session 26f: layout makes room for the reader's text; teleprinter reworked (2026-12-21)
+- User: "go" on the plan, plus: menu Copy (= all) / Save .txt / Reset (clears the buffer, replaces Tear off) / Live /
+  Size / wrap; buffer 1 MiB ("enough for War and Pieces?": no, a third; they joked "War in 3 pieces", now in the
+  ROLL_BYTES comment). Click = engage = "alarmed" in behaviour only (bubbles dodge, grows to 80 columns) for 3
+  minutes or until a click elsewhere. No wrap by default: fade at the right edge. Spine: ticker tape like the
+  bookshelf spines. Keep the amber border on HI; LEDs stay green both sides, no programmable colours.
+- **Built:** `text_size::{reader_scale, set_reader_scale, hint_factor, MONO_ADVANCE, fit_width}`;
+  `Piece::wordiness()` (gauges / watch / chart / plotters / wheel / polygon 0.2–0.25, dial / sparkline 0.4, meters
+  0.3–0.5, shirt / loom / lanes 0.3, wafer 0.6); desk `hint_of` scales Open / Compact hints; lone piece rule;
+  `pages::header_row` used by chart, plotter, scope, bar meter, sparkline, book, notebook, watch face.
+  RockerSwitch: `width_for_marks(air)` (8 open, 4 compact), debug eprintln for marks > 5 chars.
+  Teleprinter: `Row.len`, `bytes` cap, `wrap`, `attention`, `room_weight` (rubber band), `full_w`, `advance`,
+  `draw_paper(top)`, `draw_row`, `draw_ticker`, `fade_edge`, header grows with its title.
+- **Mistakes caught on the way:** first pass scaled every hint by the text size, gauges included: at 2× the Tach
+  and Fuel folded away for nothing (fixed with `wordiness`). Rocker compact padding too generous: at 2× it folded to
+  a big "LO" box in a 167 px column (snugger compact). A lone printer at 2× folded to its spine because it was
+  "packed" before the fold rule ran (lone piece now takes the whole desk first).
+- **Not done:** shared header *height* for every piece (only the teleprinter's grows; others' titles sit tight at
+  2×). The command-button row in cargo_cult folds to initials at 2× (C, B, T, C): Check and Clippy both "C".
+- Tests: 202 core (+6: rocker marks, wordiness, lone piece, attention grows and gives back, 1 MiB + Reset, menu).
+
+## Session 26g: fold direction check (2026-12-21)
+- User: collapse direction should follow the window's aspect (tall phone → horizontal strips; computer → vertical
+  spines), and plant_log only ever folded the printer to horizontal strips. Checked: the desk already picks its axis
+  by aspect (`bounds.w >= bounds.h`; `forced_horizontal` overrides), and the ticker follows its strip's shape.
+  Real cause: the printer's Compact hint demanded 180 px of height, so in short wide windows it only folded (to a
+  vertical spine) below ~200 px tall, and at 900×120 it went flat while the Pump switch took 834 px. Compact is now
+  title + 3 lines (~96 px). Within a stacked column a folding piece becomes a strip whatever the window: explained to
+  the user (the window decides how columns fold, the column how its pieces fold); awaiting their view.
+- User: "give back to the folded neighbor, a group of segmented void on a desk is a weird way to display
+  information". Built `AccordionNode::share_with_folded` (classic layout path): only when a folded neighbour wants
+  room, open pieces are shaved to 1.5× their open size along the strip and the surplus goes to the folded ones
+  (∝ what they'd like, ≥ 2 spines' worth each or nothing changes); recipients draw Compact, cramped. 160×500: Pump
+  434 → 111 px, printer strip → 140×361 card. The column-slot (Stack) path doesn't shave yet.
+  Teleprinter tractor margins narrow on cramped paper (≤ 9 % of its width, ≥ 1 char). Test added (203 core).
+
+## Session 26h: the printer turns sideways on narrow cards (2026-12-21)
+- User: "if 80 characters are available vert and 3 horz, perhaps the line printer should start printing 90 degree
+  rotated text in columns." Agreed with limits (I flagged: sideways reads slower, so cramped fallback only, automatic,
+  no menu item). User: "clockwise", and that I'd read too much into their loose up/down wording (I'd gone on about
+  newest-line placement; keep it lighter).
+- Built: `Sheet { screen, turned }` maps paper coordinates (x along a line, y down the paper) to screen, an offset
+  upright or a quarter turn clockwise; rectangles stay rectangles, so clips still work and rows are recorded at the
+  paper origin and replayed turned. Trigger: upright fits < 16 columns && sideways fits ≥ 3× && the card is ≥ 2
+  lines wide. Canvases that can't record draw rows upright. `turned` Cell for tests. 204 core tests.
+
+## Session 26i: Live petal → header ▶ / ⏸ (2026-12-21)
+- User unsure what the Live petal did (it jumps back to the newest line after scrolling back, i.e. leaves HOLD).
+  Redundant with End / scrolling down; kept only for distance (1 MiB back), discoverability and screen readers.
+  User's design: a PAUSE/PLAY glyph at the header's right, "⏸ 1220" = 1220 new lines since paused. Built as a state
+  lamp that is also the button (I noted players usually show the action, ▶ while paused; user's way kept, one line
+  to flip in `draw_status`). Live ▶ click = pause where you are (new); paused ⏸ + count click = play on.
+  Space toggles (a screen reader's press arrives as Space, so VoiceOver gets it free); describe says "paused, N new
+  lines". `unseen` now counts printed lines, not paper rows. Live petal and CMD_LIVE removed: menu is Copy /
+  Save .txt / Reset / Size / wrap. Test added (205 core).
+
 ## Pre-publish checklist (before GitHub / crates.io)
 - [ ] **Run the bench on a real display.** The desktop event-loop changes (sleep until due, focus handling) and all
       the gauge/chart visuals were only checked headlessly. Check responsiveness, focus loss, the 2 Hz flash, and resizing.

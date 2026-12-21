@@ -14,6 +14,7 @@ use crate::piece::{BoundPiece, Event, Fold, Key, Piece, Theme, Touch};
 use crate::radial::{RadialNode, RadialRequest, RadialVar};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
+use crate::text_size::{TEXT_LARGE, TEXT_SMALL};
 
 // ============================================================================
 // 1c. WaferSwitch — Rotary Wafer Multi-Position Detent Selector
@@ -113,6 +114,17 @@ impl BoundPiece for WaferSwitch {
 }
 
 impl Piece for WaferSwitch {
+    fn wordiness(&self) -> f32 {
+        0.6 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        let i = self.index.get();
+        let pos = self.positions.get(i).cloned().unwrap_or_default();
+        let last = self.positions.len().saturating_sub(1);
+        crate::describe::Description::new(crate::describe::Role::Slider, self.title.clone()).value(pos).numeric(i as f64, 0.0, last as f64, 1.0).steppable()
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -224,8 +236,8 @@ impl Piece for WaferSwitch {
             Fold::Compact | Fold::Open => {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
                 c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
-                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.y + 14.0), 10.5, theme.accent, Align::Left);
-                c.text(FontRole::Mono, &self.positions[cur], Vec2::new(rect.right() - 10.0, rect.y + 14.0), 9.5, theme.brass, Align::Right);
+                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.y + 14.0), TEXT_LARGE, theme.accent, Align::Left);
+                c.text(FontRole::Mono, &self.positions[cur], Vec2::new(rect.right() - 10.0, rect.y + 14.0), TEXT_SMALL, theme.brass, Align::Right);
 
                 let (center, r) = Self::dial_geom(rect);
                 // Detent pips + labels around the arc
@@ -236,7 +248,7 @@ impl Piece for WaferSwitch {
                     c.fill_circle(pip, if active { 3.4 } else { 2.2 }, if active { theme.accent } else { theme.rim });
                     if matches!(fold, Fold::Open) || r >= 34.0 {
                         let lp = Self::polar(center, a, r * 1.06);
-                        let sz = (r * 0.21).clamp(7.5, 9.5);
+                        let sz = TEXT_SMALL;
                         c.text(
                             FontRole::Mono,
                             &self.positions[i],
@@ -344,6 +356,11 @@ impl BoundPiece for GuardSwitch {
 }
 
 impl Piece for GuardSwitch {
+    fn describe(&self) -> crate::describe::Description {
+        let guard = if self.guard_open.get() { "guard open" } else { "guard closed" };
+        crate::describe::Description::new(crate::describe::Role::Switch, self.title.clone()).toggled(self.state.get()).value(guard).clickable()
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -464,7 +481,7 @@ impl Piece for GuardSwitch {
                     theme.rim
                 };
                 c.stroke_rounded_rect(rect, theme.radius, if armed { 1.8 } else { 1.2 }, rim_col);
-                c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 12.0), 10.0, theme.accent, Align::Center);
+                c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 12.0), TEXT_LARGE, theme.accent, Align::Center);
 
                 let bay_w = (rect.w * 0.52).clamp(32.0, 66.0);
                 let bay_h = (rect.h - 50.0).clamp(26.0, 82.0);
@@ -497,7 +514,7 @@ impl Piece for GuardSwitch {
                 } else {
                     "GUARDED"
                 };
-                c.text(FontRole::Mono, status, Vec2::new(rect.center().x, rect.bottom() - 9.0), 8.5, rim_col, Align::Center);
+                c.text(FontRole::Mono, status, Vec2::new(rect.center().x, rect.bottom() - 9.0), TEXT_SMALL, rim_col, Align::Center);
             }
         }
     }
@@ -606,6 +623,11 @@ impl BoundPiece for LockoutSwitch {
 }
 
 impl Piece for LockoutSwitch {
+    fn describe(&self) -> crate::describe::Description {
+        let lock = if self.locked.get() { "locked out" } else { "unlocked" };
+        crate::describe::Description::new(crate::describe::Role::Switch, self.title.clone()).toggled(self.state.get()).value(lock).clickable()
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -721,7 +743,7 @@ impl Piece for LockoutSwitch {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
                 let rim = if locked { [0.92, 0.24, 0.20, 1.0] } else if on { [0.24, 0.84, 0.44, 1.0] } else { theme.rim };
                 c.stroke_rounded_rect(rect, theme.radius, if locked || on { 1.7 } else { 1.2 }, rim);
-                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.y + 13.0), 10.0, theme.accent, Align::Left);
+                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.y + 13.0), TEXT_LARGE, theme.accent, Align::Left);
                 menu_star(c, Self::star_at(rect), theme.ink);
 
                 // Heavy disconnect lever box (vertically centered in the panel)
@@ -739,7 +761,7 @@ impl Piece for LockoutSwitch {
                     FontRole::Mono,
                     if on { "ON" } else { "OFF" },
                     handle.center(),
-                    8.5,
+                    TEXT_SMALL,
                     [0.08, 0.09, 0.11, 1.0],
                     Align::Center,
                 );
@@ -756,7 +778,7 @@ impl Piece for LockoutSwitch {
                 c.fill_circle(body.center(), 1.8, [0.12, 0.10, 0.08, 1.0]);
 
                 let status = if locked { "LOCKED OUT" } else if on { "ENERGIZED" } else { "SAFE / OFF" };
-                c.text(FontRole::Mono, status, Vec2::new(rect.x + 12.0, rect.bottom() - 8.0), 8.2, rim, Align::Left);
+                c.text(FontRole::Mono, status, Vec2::new(rect.x + 12.0, rect.bottom() - 8.0), TEXT_SMALL, rim, Align::Left);
             }
         }
     }

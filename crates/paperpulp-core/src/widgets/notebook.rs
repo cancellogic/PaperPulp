@@ -20,6 +20,7 @@ use crate::piece::{Event, Fold, Key, Piece, Theme, Touch};
 use crate::radial::RadialRequest;
 use crate::text::{Align, FontRole};
 use crate::var::{TextVar, Var};
+use crate::text_size::{TEXT_NORMAL, TEXT_SMALL};
 
 // Linear light: bright paper, pale blue rules, a red margin, steel coil.
 const SHEET: [f32; 4] = [0.95, 0.95, 0.92, 1.0];
@@ -36,7 +37,7 @@ const COIL_PITCH: f32 = 16.0;
 /// Room the coil takes outside the page edge.
 const COIL_REACH: f32 = 9.0;
 
-const TEXT: PageText = PageText { font: 11.0, leading: 1.55, margin: [30.0, 26.0, 14.0, 22.0] };
+const TEXT: PageText = PageText { font: TEXT_NORMAL, leading: 1.55, margin: [30.0, 26.0, 14.0, 22.0] };
 
 pub struct Notebook {
     title: String,
@@ -138,7 +139,7 @@ impl Notebook {
         let sit = Rect::new(area.x, area.y + line_h * 0.12, area.w, area.h);
         draw_lines(c, lines, sit, line_h, style.font * s, INK);
         if idx < count {
-            c.text(FontRole::Mono, &format!("{}", idx + 1), Vec2::new(r.center().x, r.bottom() - 9.0 * s), 8.5 * s, RULE, Align::Center);
+            c.text(FontRole::Mono, &format!("{}", idx + 1), Vec2::new(r.center().x, r.bottom() - 9.0 * s), TEXT_SMALL * s, RULE, Align::Center);
         }
     }
 
@@ -201,6 +202,37 @@ impl Notebook {
 }
 
 impl Piece for Notebook {
+    // roadmap: the pages being shown (both sides of an open spread) are the text to read; laid-out pages exist
+    // once the piece has been drawn, and before that the whole text stands in. Closed: just the title.
+    fn describe(&self) -> crate::describe::Description {
+        let d = crate::describe::Description::new(crate::describe::Role::Document, self.title.clone()).clickable();
+        if self.closed {
+            return d.value("closed");
+        }
+        let first = self.r.shown();
+        let count = self.r.count.get().max(1);
+        let pages = self.pages.borrow();
+        let both = self.r.two_up.get() && first + 1 < count;
+        let text = if pages.count() > 1 || !pages.page_text(0).is_empty() {
+            let mut t = pages.page_text(first);
+            if both {
+                t.push('\n');
+                t.push_str(&pages.page_text(first + 1));
+            }
+            t
+        } else {
+            self.text.get()
+        };
+        let rest: Vec<String> = (first..count).map(|i| pages.page_text(i)).collect();
+        let more = if pages.count() > 1 || !pages.page_text(0).is_empty() { rest.join("\n") } else { text.clone() };
+        let where_ = if both {
+            format!("pages {} and {} of {count}", first + 1, first + 2)
+        } else {
+            format!("page {} of {count}", first + 1)
+        };
+        d.value(where_).text(text).more_text(more).pageable()
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -324,7 +356,7 @@ impl Piece for Notebook {
                 if self.r.engaged {
                     c.stroke_rounded_rect(rect.inset(1.5, 1.5), theme.radius, 2.4, theme.accent);
                 }
-                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), 11.5, theme.accent, Align::Left);
+
                 let (s, page) = self.page_rect(rect);
                 let style = self.text_style();
                 self.r.two_up.set(false);
@@ -337,7 +369,7 @@ impl Piece for Notebook {
                     None => format!("{} / {}", p + 1, count),
                 };
                 let folio_col = if self.r.stamp.is_some() { theme.brass } else { theme.ink_muted };
-                c.text(FontRole::Mono, &folio, Vec2::new(rect.right() - 30.0, rect.y + 15.0), 9.5, folio_col, Align::Right);
+                crate::pages::header_row(c, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), theme.accent, &folio, rect.right() - 30.0, folio_col);
                 menu_star(c, Self::star_at(rect), theme.ink);
                 match self.r.flip {
                     Some(f) => {
@@ -426,7 +458,7 @@ mod tests {
         press(&mut desk, Key::Down);
         assert_eq!(page.get(), 2, "engaged: arrows turn");
         press(&mut desk, Key::Escape);
-        // The star: open its menu with the mouse, pick Text + from the keyboard.
+        // The star: open its menu with the mouse, pick Size > Larger from the keyboard.
         let r = desk.main.placements()[id].rect;
         let star = Notebook::star_at(r);
         let _ = desk.frame(vp, 0.016, &[Event::PointerDown(star)]);
@@ -440,8 +472,8 @@ mod tests {
         };
         let _ = desk.frame(vp, 0.016, &[Event::PointerDown(star)]);
         let _ = desk.frame(vp, 0.016, &[Event::PointerUp(star)]);
-        for k in [Key::Right, Key::Right, Key::Right, Key::Right, Key::Enter] {
-            press(&mut desk, k); // Close, Prior, Next, Text + ... Enter on the fourth
+        for k in [Key::Char('4'), Key::Char('1')] {
+            press(&mut desk, k); // 4: the Size petal opens its ring; 1: Larger
         }
         desk.set_focus(Some(id));
         press(&mut desk, Key::End);

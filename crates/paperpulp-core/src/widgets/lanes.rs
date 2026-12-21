@@ -5,6 +5,7 @@ use crate::geom::{Rect, Vec2};
 use crate::oklch::Lch;
 use crate::piece::{Event, Fold, Piece, Theme, Touch};
 use crate::text::{Align, FontRole};
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL};
 
 const BANDS: usize = 24;
 
@@ -59,6 +60,10 @@ impl LightnessLanes {
 }
 
 impl Piece for LightnessLanes {
+    fn wordiness(&self) -> f32 {
+        0.3 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -119,7 +124,7 @@ impl Piece for LightnessLanes {
                         FontRole::Ui,
                         &self.title,
                         Vec2::new(rect.center().x, rect.y + 15.0),
-                        13.0,
+                        TEXT_LARGE,
                         theme.ink_muted,
                         Align::Center,
                     );
@@ -168,7 +173,7 @@ impl Piece for LightnessLanes {
                             FontRole::Mono,
                             &readout,
                             Vec2::new(rect.center().x, rect.bottom() - 10.0),
-                            11.5,
+                            TEXT_NORMAL,
                             theme.ink,
                             Align::Center,
                         );

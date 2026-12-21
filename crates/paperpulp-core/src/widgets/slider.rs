@@ -7,6 +7,7 @@ use crate::motion::Spring;
 use crate::piece::{BoundPiece, Event, Fold, Nudge, Piece, Theme, Touch, ValueKeys};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Orientation {
@@ -177,6 +178,14 @@ impl BoundPiece for Slider {
 }
 
 impl Piece for Slider {
+    fn describe(&self) -> crate::describe::Description {
+        let v = self.bound.get();
+        crate::describe::Description::new(crate::describe::Role::Slider, self.title.clone())
+            .value(format!("{:.0} percent", v * 100.0))
+            .numeric(v as f64, 0.0, 1.0, 0.01)
+            .steppable()
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -276,7 +285,7 @@ fn wants_keyboard(&self) -> bool {
                             FontRole::Ui,
                             &self.title,
                             Vec2::new(rect.x + 14.0, rect.y + 18.0),
-                            13.5,
+                            TEXT_LARGE,
                             if self.accent.is_some() { accent } else { theme.ink_muted },
                             Align::Left,
                         );
@@ -284,7 +293,7 @@ fn wants_keyboard(&self) -> bool {
                             FontRole::Mono,
                             &pct,
                             Vec2::new(rect.right() - 14.0, rect.y + 18.0),
-                            13.0,
+                            TEXT_NORMAL,
                             accent,
                             Align::Right,
                         );
@@ -294,7 +303,7 @@ fn wants_keyboard(&self) -> bool {
                             FontRole::Ui,
                             &self.title,
                             Vec2::new(rect.center().x, rect.y + 16.0),
-                            13.0,
+                            TEXT_LARGE,
                             if self.accent.is_some() { accent } else { theme.ink_muted },
                             Align::Center,
                         );
@@ -302,7 +311,7 @@ fn wants_keyboard(&self) -> bool {
                             FontRole::Mono,
                             &pct,
                             Vec2::new(rect.center().x, rect.bottom() - 12.0),
-                            12.0,
+                            TEXT_NORMAL,
                             accent,
                             Align::Center,
                         );
@@ -322,7 +331,7 @@ fn wants_keyboard(&self) -> bool {
                     FontRole::Mono,
                     &pct,
                     Vec2::new(rect.center().x, rect.y + 14.0),
-                    12.5,
+                    TEXT_NORMAL,
                     accent,
                     Align::Center,
                 );

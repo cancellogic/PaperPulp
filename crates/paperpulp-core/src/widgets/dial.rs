@@ -8,6 +8,7 @@ use crate::motion::Detent;
 use crate::piece::{BoundPiece, Event, Fold, Nudge, Piece, Theme, Touch, ValueKeys};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL};
 
 /// Tactile stepped rotary dial spanning a 270-degree analogue arc.
 pub struct Dial {
@@ -98,6 +99,19 @@ impl BoundPiece for Dial {
 }
 
 impl Piece for Dial {
+    fn wordiness(&self) -> f32 {
+        0.4 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        let i = self.bound.get();
+        let last = self.detent.steps.saturating_sub(1);
+        crate::describe::Description::new(crate::describe::Role::Slider, self.title.clone())
+            .value(format!("position {} of {}", i + 1, last + 1))
+            .numeric(i as f64, 0.0, last as f64, 1.0)
+            .steppable()
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -212,7 +226,7 @@ fn wants_keyboard(&self) -> bool {
                     FontRole::Ui,
                     &self.title,
                     Vec2::new(rect.center().x, rect.y + 15.0),
-                    13.0,
+                    TEXT_LARGE,
                     theme.ink_muted,
                     Align::Center,
                 );
@@ -251,7 +265,7 @@ fn wants_keyboard(&self) -> bool {
                     FontRole::Mono,
                     &readout,
                     Vec2::new(rect.center().x, rect.bottom() - 13.0),
-                    12.5,
+                    TEXT_NORMAL,
                     theme.ink,
                     Align::Center,
                 );
@@ -270,7 +284,7 @@ fn wants_keyboard(&self) -> bool {
                     FontRole::Ui,
                     &self.title,
                     Vec2::new(center.x + r + 8.0, rect.center().y - 7.0),
-                    11.5,
+                    TEXT_LARGE,
                     theme.ink_muted,
                     Align::Left,
                 );
@@ -278,7 +292,7 @@ fn wants_keyboard(&self) -> bool {
                     FontRole::Mono,
                     &readout,
                     Vec2::new(center.x + r + 8.0, rect.center().y + 8.0),
-                    12.0,
+                    TEXT_NORMAL,
                     theme.ink,
                     Align::Left,
                 );

@@ -1,3 +1,5 @@
+// Release builds on Windows are windowed apps: no black console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Hello, PaperPulp (`cargo run --example hello_triangles`).
 //!
 //! Two plaid triangles, Tri and Angle, share one card and talk. The whole recipe: make a piece (five methods), put it

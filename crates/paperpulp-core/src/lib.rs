@@ -1,7 +1,9 @@
 //! `paperpulp-core` — tactile, paper-folding vector UI primitives for Rust.
 
+pub mod access;
 pub mod canvas;
 pub mod clipboard;
+pub mod describe;
 pub mod desk;
 pub mod drag;
 pub mod geom;
@@ -12,15 +14,18 @@ pub mod pages;
 pub mod piece;
 pub mod plaid;
 pub mod prefs;
+pub mod user_prefs;
 pub mod prelude;
 pub mod radial;
 pub mod save_sheet;
 pub mod seeds;
+pub mod speech;
 pub mod stained_glass;
 pub mod bubble;
 pub mod wake;
 pub mod testkit;
 pub mod text;
+pub mod text_size;
 pub mod var;
 pub mod widgets;
 
@@ -172,7 +177,8 @@ mod tests {
         for _ in 0..20 {
             desk.zoom_text(-0.5);
         }
-        assert!(desk.theme.text_scale >= 0.75);
+        assert!(desk.theme.text_scale >= crate::text_size::SCALE_MIN);
+        assert!((desk.theme.text_scale - 0.5).abs() < 1e-6, "Cmd- reaches a 6 px body for small screens");
     }
 
     #[test]

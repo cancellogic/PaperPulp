@@ -6,6 +6,7 @@ use crate::motion::Spring;
 use crate::piece::{Event, Key, Theme, Touch};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
+use crate::text_size::TEXT_NORMAL;
 
 pub struct Popup {
     pub message: String,
@@ -105,13 +106,13 @@ impl Popup {
             FontRole::Ui,
             &self.message,
             Vec2::new(text_area.x, text_area.center().y),
-            13.0,
+            TEXT_NORMAL,
             theme.ink,
             Align::Left,
         );
         c.pop_clip();
 
         c.fill_rounded_rect(ok, 6.0, theme.accent);
-        c.text(FontRole::Ui, &self.ok_label, ok.center(), 12.5, theme.desk, Align::Center);
+        c.text(FontRole::Ui, &self.ok_label, ok.center(), TEXT_NORMAL, theme.desk, Align::Center);
     }
 }

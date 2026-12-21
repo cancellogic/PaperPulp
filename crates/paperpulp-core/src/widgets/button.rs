@@ -7,6 +7,7 @@ use crate::motion::{Impulse, Spring};
 use crate::piece::{BoundPiece, Event, Fold, Key, Piece, Theme, Touch};
 use crate::text::{Align, FontRole};
 use crate::var::{ListVar, PulseVar, Var};
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL};
 
 /// Momentary tactile action button with optional stock or custom vector glyph.
 ///
@@ -85,6 +86,10 @@ impl Button {
 }
 
 impl Piece for Button {
+    fn describe(&self) -> crate::describe::Description {
+        crate::describe::Description::new(crate::describe::Role::Button, self.label.clone()).clickable()
+    }
+
     fn key(&mut self, key: Key, rect: Rect, fold: Fold) -> Touch {
         match key {
             Key::Space | Key::Enter => crate::piece::click_center(self, rect, fold),
@@ -183,7 +188,7 @@ impl Piece for Button {
                             FontRole::Ui,
                             &self.label,
                             Vec2::new(rect.center().x, (cy + g_sz * 0.5 + 15.0).min(rect.bottom() - 12.0)),
-                            if fold == Fold::Open { 13.0 } else { 12.0 },
+                            TEXT_LARGE,
                             ink,
                             Align::Center,
                         );
@@ -207,7 +212,7 @@ impl Piece for Button {
                             FontRole::Ui,
                             &self.label,
                             Vec2::new(tx + rem_w * 0.5, rect.center().y),
-                            12.0,
+                            TEXT_LARGE,
                             ink,
                             Align::Center,
                         );
@@ -229,7 +234,7 @@ impl Piece for Button {
                         FontRole::Ui,
                         &self.label,
                         rect.center(),
-                        if fold == Fold::Open { 13.5 } else { 12.0 },
+                        TEXT_LARGE,
                         ink,
                         Align::Center,
                     );
@@ -252,7 +257,7 @@ impl Piece for Button {
                     draw_glyph(c, &ctx);
                 } else {
                     let first: String = self.label.chars().take(1).collect();
-                    c.text(FontRole::Mono, &first, rect.center(), 12.0, ink, Align::Center);
+                    c.text(FontRole::Mono, &first, rect.center(), TEXT_NORMAL, ink, Align::Center);
                 }
             }
             Fold::Pip => {
@@ -437,6 +442,11 @@ impl BoundPiece for CycleButton {
 }
 
 impl Piece for CycleButton {
+    fn describe(&self) -> crate::describe::Description {
+        let state = self.states.get(self.bound.get()).cloned().unwrap_or_default();
+        crate::describe::Description::new(crate::describe::Role::Button, self.title.clone()).value(state).clickable()
+    }
+
     fn key(&mut self, key: Key, rect: Rect, fold: Fold) -> Touch {
         match key {
             Key::Space | Key::Enter => crate::piece::click_center(self, rect, fold),
@@ -525,13 +535,14 @@ impl Piece for CycleButton {
                 c.stroke_rounded_rect(rect, rad, if active { 1.6 } else { 1.2 }, rim);
 
                 if rect.h >= 72.0 {
-                    let show_title = rect.h >= 84.0;
+                    // Without a glyph there's room for the title even when short: a bare "Normal" says nothing.
+                    let show_title = rect.h >= 84.0 || self.active_glyph(cur).is_none();
                     let top_y = if show_title {
                         c.text(
                             FontRole::Ui,
                             &self.title,
                             Vec2::new(rect.center().x, rect.y + 15.0),
-                            11.5,
+                            TEXT_LARGE,
                             theme.ink_muted,
                             Align::Center,
                         );
@@ -568,7 +579,7 @@ impl Piece for CycleButton {
                         FontRole::Mono,
                         self.state_label(),
                         Vec2::new(rect.center().x, rect.bottom() - 22.0),
-                        12.5,
+                        TEXT_NORMAL,
                         if active { accent } else { theme.ink },
                         Align::Center,
                     );
@@ -608,20 +619,23 @@ impl Piece for CycleButton {
                                 FontRole::Mono,
                                 self.state_label(),
                                 Vec2::new(tx + rem_w * 0.5, rect.y + inner_h * 0.5 + 1.0),
-                                11.5,
+                                TEXT_NORMAL,
                                 if active { accent } else { theme.ink },
                                 Align::Center,
                             );
                         }
                     } else {
-                        c.text(
-                            FontRole::Mono,
-                            self.state_label(),
-                            Vec2::new(rect.center().x, rect.y + inner_h * 0.5 + 1.0),
-                            11.5,
-                            if active { accent } else { theme.ink },
-                            Align::Center,
-                        );
+                        // Short and glyph-less: the title on the left, the state on the right, when they both fit.
+                        let ink = if active { accent } else { theme.ink };
+                        let y = rect.y + inner_h * 0.5 + 1.0;
+                        let title_w = c.measure_text(FontRole::Ui, &self.title, TEXT_NORMAL).x;
+                        let state_w = c.measure_text(FontRole::Mono, self.state_label(), TEXT_NORMAL).x;
+                        if rect.w >= title_w + state_w + 34.0 {
+                            c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, y), TEXT_NORMAL, theme.ink_muted, Align::Left);
+                            c.text(FontRole::Mono, self.state_label(), Vec2::new(rect.right() - 12.0, y), TEXT_NORMAL, ink, Align::Right);
+                        } else {
+                            c.text(FontRole::Mono, self.state_label(), Vec2::new(rect.center().x, y), TEXT_NORMAL, ink, Align::Center);
+                        }
                     }
                     self.draw_pips(
                         c,
@@ -650,7 +664,7 @@ impl Piece for CycleButton {
                     draw_glyph(c, &ctx);
                 } else {
                     let first: String = self.state_label().chars().take(1).collect();
-                    c.text(FontRole::Mono, &first, rect.center(), 12.0, if active { accent } else { theme.ink }, Align::Center);
+                    c.text(FontRole::Mono, &first, rect.center(), TEXT_NORMAL, if active { accent } else { theme.ink }, Align::Center);
                 }
                 if active {
                     c.fill_circle(Vec2::new(rect.right() - 5.0, rect.y + 5.0), 2.5, accent);
@@ -690,6 +704,10 @@ impl Label {
 }
 
 impl Piece for Label {
+    fn describe(&self) -> crate::describe::Description {
+        crate::describe::Description::new(crate::describe::Role::Label, self.text.clone())
+    }
+
     fn title(&self) -> &str {
         &self.text
     }
@@ -728,7 +746,7 @@ impl Piece for Label {
                     self.role,
                     &self.text,
                     rect.center(),
-                    if fold == Fold::Open { 13.5 } else { 11.5 },
+                    TEXT_NORMAL,
                     ink,
                     Align::Center,
                 );

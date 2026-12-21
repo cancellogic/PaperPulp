@@ -233,7 +233,7 @@ Also included: `RotaryChart` (clockwise paper disc + unrolled strip + `★ → S
 - Every `Book` displays a clickable crimson silk **bookmark ribbon** at the spine gutter (and a ribbon tail on shelf spines) to jump back to the last-closed spread. Bookmarks default to session-only (`BookmarkStore::in_memory()`) and can opt into user-isolated, app-specific persistence (`BookmarkStore::for_current_app()` / `BookmarkStore::user_app("my-app")`) stored with hashed titles and owner-only `0600`/`0700` permissions.
 
 ### Teleprinter, File Drops & Clipboard
-- **Teleprinter:** `let mut out = printer.handle(); writeln!(out, "boiler #2 {psi:6.1} psi")?;` writes from any thread onto 80-column greenbar paper with **Copy run**, **Copy all**, **Save txt**, and tear-off marks (`handle.mark("$ cargo build")`).
+- **Teleprinter:** `let mut out = printer.handle(); writeln!(out, "boiler #2 {psi:6.1} psi")?;` writes from any thread onto 80-column greenbar paper (up to 1 MiB kept) with **Copy**, **Save .txt**, **Reset**, **Size** and **WRAP** in its star menu, a ▶ / ⏸ in its header (click or Space: pause where you are, or play on; paused it counts the lines that arrived, "⏸ 1220"), and run marks (`handle.mark("$ cargo build")`; `handle.copy_last_run()` copies from the last one). It prints at the reader's text size: a narrow card shows the paper's left part with long rows fading at the edge (or re-wrapped, with WRAP on). Click it and, for three minutes or until you click elsewhere, it asks the desk for room to show all its columns, the way an alarm does (bubbles dodge it) but without the alarm. On a card too narrow to read upright (under 16 columns) but tall enough to show three times as much sideways, the paper turns a quarter clockwise, reading top to bottom like the spines, newest line on the left. Folded flat, its newest text streams along the spine like ticker tape.
 - **InTray:** `InTray::new("Paper").accept(&["pdf", "txt"])` accepts dragged files from the OS file manager without making users type paths. Wrong file kinds bounce off with a brief note.
 - **Clipboard:** Uses the system clipboard by default (`clipboard` feature); if unavailable, falls back safely to an exclusive owner-only (`0600`) temporary file and reports its path.
 
@@ -246,6 +246,35 @@ Also included: `RotaryChart` (clockwise paper disc + unrolled strip + `★ → S
 | `+` / `−` | Nudges focused numeric/dial controls one step | Same |
 | `PageUp`, `PageDown`, `Home`, `End` | Pages books, notebooks, and teleprinter | Ten-step / end-to-end jump on sliders & dials |
 | `Escape` | Clears focus / closes active sheet or logbook | Releases the piece |
+| `1` … `9`, `0` | In an open `★` menu: picks that petal (its number sits large and quiet behind the label) | Same |
+| `Cmd+,` / `Ctrl+,` | Opens or closes the reader's preferences | Same |
+| `Cmd+Shift+R` / `Ctrl+Shift+R` | Reads the focused piece aloud (a book reads on from the open page to the end, the teleprinter its last run); again to stop | Same |
+
+### Accessibility, Read Aloud & Reader Preferences
+Triangles carry no meaning, so every piece also **describes itself in words**: "Boiler #2 Pressure, alarm, not acknowledged, 163 PSI, gauge". Two things use that description:
+
+- **Screen readers** (VoiceOver, Narrator, Orca) see the desk through [AccessKit](https://accesskit.dev): every piece, nested columns as groups, pockets, bubbles. Folded pieces keep their full description, so folding is invisible to a listener. Screen-reader actions press the same keys a keyboard user would. Bubbles and alarms are announced, and alarms interrupt. Default feature `accessibility` in `paperpulp-desktop`.
+- **Read aloud** speaks bubbles as they appear ("Fred, in Accounting, asks: extra boiler? Answers: 1, Yes. 2, No.") in the system's own voice: `say` on macOS, `spd-say` or `espeak-ng` on Linux and the Pi (`sudo apt install speech-dispatcher`), SAPI on Windows. Nothing is bundled. With no voice installed you get a short notice, never a crash, and Read aloud steps aside while a screen reader is listening.
+
+The **⚙ tab** on the left edge (or `Cmd/Ctrl+,`) opens the reader's preferences: Read aloud and which kinds it reads (says, thinks, asks, alarms), speech rate, text size, how long bubbles stay (short, normal, long, until clicked), and **Reduce motion** (no breathing or springs, and alarms glow steadily instead of flashing). They belong to the *person*, not the app: one private file shared by every PaperPulp app. A kiosk can hide the tab with `DesktopApp::without_prefs_tab()`, but the shortcut always works, so an app can't lock a reader out of their own settings. Your own pieces join in by overriding `Piece::describe`.
+
+### One Type Scale, Sized by the Reader
+Every piece draws its words at one of five sizes from `paperpulp_core::text_size`, fixed ratios of a 12 px body:
+
+| `TEXT_TINY` | `TEXT_SMALL` | `TEXT_NORMAL` | `TEXT_LARGE` | `TEXT_HUGE` |
+|---|---|---|---|---|
+| 0.66× | 0.8× | 1× (12 px) | 1.2× | 1.5× |
+| text the reader can spare (unused by default) | units, captions, chart ticks | labels, values, menus, pages | titles, button words | headlines |
+
+The **reader** chooses how big that is, not the app: `Cmd/Ctrl +` and `−` (or Text size in the ⚙ preferences) run the
+body from 6 px (small low-resolution screens) to 30 px, saved for every PaperPulp app. Star menus grow with it.
+Instrument faces are the exception: a gauge's digits and OFF flag stay sized to the dial (`text_size::instrument`),
+and the gauge's own **DIGITAL** petal is the way to bigger digits. Your own pieces should use the same five sizes.
+
+Pieces make room for bigger text rather than squeezing it: each says how much of it is words (`Piece::wordiness`, 1 by default; gauges and plots about 0.2, since only their title row needs to grow), the layout scales what it asks for accordingly, and when the window can't give that much, pieces fold (Open → Compact → spine) instead of shrinking their words. A piece alone on the desk never folds below its 1× size. Columns keep one width. A `RockerSwitch` widens to fit its marks (keep them to 1 to 5 characters; a debug build says so once if not), and headers with a readout stack "59" over "PSI" and then trim the title ("Chart…") before anything collides.
+
+`PAPERPULP_SNAPSHOT=shot.png` draws your app once into a PNG without opening a window (for README pictures);
+`PAPERPULP_TEXT_SCALE=2` with it shows how the layout holds up at another text size.
 
 ### Fonts, Fallback Scripts & Emoji
 PaperPulp bundles Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono. Missing characters (symbols, CJK, emoji) fall back in registration order:
@@ -285,6 +314,17 @@ Because PaperPulp sleeps when idle and caps animations, it runs well on Vulkan-c
 | `paperpulp-desktop` | `winit` window host with a sleeping event loop, clipboard integration, and `prelude::*` + `show()`. |
 
 See [DESIGN.md](DESIGN.md) for the guiding design rules (fold instead of scroll; instruments behave like real gear; out-of-range readings must be impossible to miss; no assumed answers) and [HANDOFF.md](HANDOFF.md) for the development log.
+
+### Shipping on Windows
+
+Rust programs are console programs by default, so a release `.exe` started from the desktop opens a black console
+window behind the app. Put this line at the very top of your app's `main.rs` (every example has it):
+
+```rust
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+```
+
+Debug builds keep the console, so panics and log lines still show while you develop.
 
 ## License
 

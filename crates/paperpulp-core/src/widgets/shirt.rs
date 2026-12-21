@@ -21,6 +21,7 @@ use crate::plaid::{Plaid, Sett};
 use crate::text::{Align, FontRole};
 use crate::var::{PulseVar, TextVar, Var};
 use crate::widgets::wheel::WHEEL_SPIN;
+use crate::text_size::{TEXT_LARGE, TEXT_NORMAL, TEXT_SMALL};
 
 const RIM_STEPS: usize = 64;
 const PART_NAMES: [&str; 3] = ["Body", "Collar", "Stripe"];
@@ -428,7 +429,7 @@ impl TShirtPalette {
         // Live-editable text right inside the blue chest stripe bar!
         let chest_val = self.chest_text.get();
         let text_ink = Self::contrasting_ink(stripe, theme);
-        let font_sz = (stripe_rect.h * 0.56).clamp(9.5, 14.0);
+        let font_sz = (stripe_rect.h * 0.64).clamp(10.9, 16.1); // printed on the shirt: sized to its stripe
         let clip = stripe_rect.inset(3.0, 1.0);
         c.push_clip(clip);
         let shown = if chest_val.is_empty() { "edit_me" } else { &chest_val };
@@ -489,14 +490,14 @@ impl TShirtPalette {
             (bar.h - 4.0).max(8.0),
         );
         let draft = self.enter_text.get();
-        let font_sz = 11.5;
+        let font_sz = TEXT_NORMAL;
         c.push_clip(clip);
         if draft.is_empty() {
             c.text(
                 FontRole::Ui,
                 "edit on enter...",
                 Vec2::new(clip.x, clip.center().y),
-                11.0,
+                TEXT_NORMAL,
                 theme.ink_muted,
                 Align::Left,
             );
@@ -529,7 +530,7 @@ impl TShirtPalette {
                 FontRole::Mono,
                 "ENTER",
                 Vec2::new(bar.right() - 7.0, bar.center().y),
-                9.5,
+                TEXT_SMALL,
                 accent,
                 Align::Right,
             );
@@ -575,7 +576,7 @@ impl TShirtPalette {
                 FontRole::Ui,
                 "Loom",
                 Vec2::new(g_rect.right() + 4.0, btn.center().y),
-                10.5,
+                TEXT_NORMAL,
                 theme.ink,
                 Align::Left,
             );
@@ -584,6 +585,10 @@ impl TShirtPalette {
 }
 
 impl Piece for TShirtPalette {
+    fn wordiness(&self) -> f32 {
+        0.3 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -825,7 +830,7 @@ impl Piece for TShirtPalette {
                     FontRole::Ui,
                     &self.title,
                     Vec2::new(rect.x + 12.0, rect.y + 18.0),
-                    if fold == Fold::Open { 13.0 } else { 12.0 },
+                    TEXT_LARGE,
                     part_cols[active],
                     Align::Left,
                 );
@@ -926,7 +931,7 @@ impl Piece for TShirtPalette {
                                 FontRole::Ui,
                                 label,
                                 Vec2::new(cc.x, cc.y + bezel_r + 10.5),
-                                10.5,
+                                TEXT_NORMAL,
                                 if is_active || is_hovered { theme.ink } else { theme.ink_muted },
                                 Align::Center,
                             );

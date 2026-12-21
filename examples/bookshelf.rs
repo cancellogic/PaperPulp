@@ -1,3 +1,5 @@
+// Release builds on Windows are windowed apps: no black console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! A shelf of disappointing fairy tales (`cargo run --example bookshelf`).
 //!
 //! Every book starts on the shelf. Click a spine to take that book down (one at a time: the open one goes back).

@@ -110,6 +110,12 @@ pub trait Canvas {
     fn text(&mut self, role: FontRole, text: &str, pos: Vec2, size: f32, color: [f32; 4], align: Align);
     fn measure_text(&mut self, role: FontRole, text: &str, size: f32) -> Vec2;
 
+    /// The reader's text multiplier this canvas applies to every `text` size (1 where there is none). Instrument
+    /// faces divide by it so their digits stay sized to the dial (`text_size::instrument`).
+    fn text_scale(&self) -> f32 {
+        1.0
+    }
+
     /// Where the output is now, for `capture_since` / `rollback`. `None`: this canvas can't record.
     fn mark(&self) -> Option<Mark> {
         None
@@ -174,7 +180,7 @@ impl<'a> MeshCanvas<'a> {
             stroke: StrokeTessellator::new(),
             text,
             viewport,
-            text_scale: text_scale.clamp(0.75, 2.5),
+            text_scale: crate::text_size::clamp_scale(text_scale),
         }
     }
 
@@ -229,6 +235,10 @@ impl<'a> MeshCanvas<'a> {
 }
 
 impl<'a> Canvas for MeshCanvas<'a> {
+    fn text_scale(&self) -> f32 {
+        self.text_scale
+    }
+
     fn fill_rect(&mut self, rect: Rect, color: [f32; 4]) {
         if rect.w <= 0.0 || rect.h <= 0.0 || color[3] <= 0.0 {
             return;
@@ -365,8 +375,7 @@ impl<'a> Canvas for MeshCanvas<'a> {
         if text.is_empty() || size <= 0.0 || color[3] <= 0.0 {
             return;
         }
-        const BASE_TEXT_BOOST: f32 = 1.15;
-        let runs = self.text.layout_run(role, text, size * BASE_TEXT_BOOST * self.text_scale, pos, align);
+        let runs = self.text.layout_run(role, text, size * self.text_scale, pos, align);
         self.ensure_batch();
         for g in runs {
             let base = self.geo.vertices.len() as u32;
@@ -385,8 +394,7 @@ impl<'a> Canvas for MeshCanvas<'a> {
     }
 
     fn measure_text(&mut self, role: FontRole, text: &str, size: f32) -> Vec2 {
-        const BASE_TEXT_BOOST: f32 = 1.15;
-        self.text.measure(role, text, size * BASE_TEXT_BOOST * self.text_scale)
+        self.text.measure(role, text, size * self.text_scale)
     }
 
     fn mark(&self) -> Option<Mark> {

@@ -1,3 +1,5 @@
+// Release builds on Windows are windowed apps: no black console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Interactive PaperPulp showcase:
 //! - Automatic `LayoutStyle::Stack` (with live `Stack` / `Bookends` / `Shelf` switching):
 //!   compact controls (`Guided Tour`, `Spokes`, `Action`, `Signal`, `Reset`) auto-stack into a crisp

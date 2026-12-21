@@ -1,3 +1,5 @@
+// Release builds on Windows are windowed apps: no black console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! PaperPulp Instrument Bench (`cargo run --example instrument_bench`).
 //!
 //! **A short story walks you through it.** It's 11:57 and the Chrono wants to know if you'd like a lunch nudge.

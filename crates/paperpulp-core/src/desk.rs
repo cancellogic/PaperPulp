@@ -11,6 +11,7 @@ use crate::radial::{RadialNode, RadialRequest, RadialTrigger, RadialVar, RadialW
 use crate::text::{Align, FontRole, TextEngine};
 use crate::var::{PulseVar, TextVar, Var};
 use crate::widgets::{Button, Popup, TextInput};
+use crate::text_size::TEXT_NORMAL;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Edge {
@@ -190,6 +191,21 @@ struct AccordionLeaf {
     share: f32,
 }
 
+/// A piece's requested size at the reader's text size: Open and Compact grow with it (`text_size::hint_factor`), as
+/// far as the piece is made of words (`Piece::wordiness`); folded sizes don't (a spine is a spine).
+fn hint_of(piece: &dyn Piece, fold: Fold) -> Vec2 {
+    let h = piece.size_hint(fold);
+    match fold {
+        Fold::Open | Fold::Compact => {
+            let words = piece.wordiness();
+            let words = if words.is_finite() { words.clamp(0.0, 1.0) } else { 1.0 };
+            let k = 1.0 + (crate::text_size::hint_factor() - 1.0) * words;
+            Vec2::new(h.x * k, h.y * k)
+        }
+        Fold::Spine | Fold::Pip => h,
+    }
+}
+
 impl AccordionLeaf {
     /// The piece's requested share, sanitized (never below 1, never absurd).
     fn weight(&self) -> f32 {
@@ -346,7 +362,7 @@ impl Accordion {
         let mut col: Vec<usize> = Vec::new();
         let mut used = 0.0_f32;
         for &i in run {
-            let h = self.leaves[i].piece.size_hint(Fold::Open).y.max(44.0);
+            let h = hint_of(&*self.leaves[i].piece, Fold::Open).y.max(44.0);
             let fits = col.is_empty()
                 || (col.len() < max_per_col
                     && self.leaves[col[0]].piece.stack_kind() == self.leaves[i].piece.stack_kind()
@@ -467,7 +483,7 @@ impl Accordion {
                     }
                     let need = slots[si]
                         .iter()
-                        .map(|&i| self.leaves[i].piece.size_hint(Fold::Compact).x)
+                        .map(|&i| hint_of(&*self.leaves[i].piece, Fold::Compact).x)
                         .fold(0.0_f32, f32::max);
                     let extra = (need - spine_w).max(0.0);
                     if reserved + extra <= usable + 0.5 {
@@ -493,7 +509,7 @@ impl Accordion {
                         .fold(0.0_f32, f32::max);
                     let desired_open = col
                         .iter()
-                        .map(|&i| self.leaves[i].piece.size_hint(Fold::Open).x)
+                        .map(|&i| hint_of(&*self.leaves[i].piece, Fold::Open).x)
                         .fold(0.0_f32, f32::max);
                     let share = col.iter().map(|&i| self.leaves[i].share).fold(0.1_f32, f32::max);
                     let w = spine_w + (desired_open - spine_w).max(0.0) * k * slot_weight[si] * share;
@@ -515,9 +531,9 @@ impl Accordion {
                         let leaf = &mut self.leaves[idx];
                         let fold = Fold::from_rect(
                             col_rect,
-                            leaf.piece.size_hint(Fold::Open),
-                            leaf.piece.size_hint(Fold::Compact),
-                            leaf.piece.size_hint(Fold::Spine),
+                            hint_of(&*leaf.piece, Fold::Open),
+                            hint_of(&*leaf.piece, Fold::Compact),
+                            hint_of(&*leaf.piece, Fold::Spine),
                         );
                         leaf.placement = Placement { rect: col_rect, fold };
                     } else {
@@ -525,7 +541,7 @@ impl Accordion {
                         let usable_h = (col_rect.h - vgap * (k.saturating_sub(1) as f32)).max(0.0);
                         let h_weights: Vec<f32> = col
                             .iter()
-                            .map(|&i| self.leaves[i].piece.size_hint(Fold::Open).y.max(44.0) * self.leaves[i].weight())
+                            .map(|&i| hint_of(&*self.leaves[i].piece, Fold::Open).y.max(44.0) * self.leaves[i].weight())
                             .collect();
                         let h_sum: f32 = h_weights.iter().sum();
                         let h_scale = if h_sum > 1e-4 { usable_h / h_sum } else { 0.0 };
@@ -537,9 +553,9 @@ impl Accordion {
                             let leaf = &mut self.leaves[idx];
                             let fold = Fold::from_rect(
                                 r,
-                                leaf.piece.size_hint(Fold::Open),
-                                leaf.piece.size_hint(Fold::Compact),
-                                leaf.piece.size_hint(Fold::Spine),
+                                hint_of(&*leaf.piece, Fold::Open),
+                                hint_of(&*leaf.piece, Fold::Compact),
+                                hint_of(&*leaf.piece, Fold::Spine),
                             );
                             leaf.placement = Placement { rect: r, fold };
                         }
@@ -548,6 +564,26 @@ impl Accordion {
                 self.notify_children();
                 return;
             }
+        }
+
+        // A lone piece has no neighbours to give room to: it gets the whole desk, and never folds below what it would
+        // be at 1× text (its words may crowd: a window too small for them is the reader's call, not ours).
+        if n == 1 {
+            let leaf = &mut self.leaves[0];
+            let mut fold = Fold::from_rect(
+                bounds,
+                hint_of(&*leaf.piece, Fold::Open),
+                hint_of(&*leaf.piece, Fold::Compact),
+                hint_of(&*leaf.piece, Fold::Spine),
+            );
+            let plain = leaf.piece.size_hint(Fold::Compact);
+            if matches!(fold, Fold::Spine | Fold::Pip) && bounds.w >= plain.x && bounds.h >= plain.y {
+                fold = Fold::Compact;
+            }
+            leaf.openness.set_target(1.0);
+            leaf.placement = Placement { rect: bounds, fold };
+            self.notify_children();
+            return;
         }
 
         // Classic 1D concertina layout (Shelf, vertical stacks, or scrunched narrow strips)
@@ -586,7 +622,7 @@ impl Accordion {
         // strip that it can't use, and squeeze its neighbours to dots for nothing.
         let fits_across = |hint: Vec2| (if horizontal { hint.y } else { hint.x }) <= cross + 0.5;
         for &idx in &order {
-            let hint = self.leaves[idx].piece.size_hint(Fold::Compact);
+            let hint = hint_of(&*self.leaves[idx].piece, Fold::Compact);
             if !fits_across(hint) || !self.leaves[idx].piece.wants_room() {
                 continue;
             }
@@ -599,7 +635,7 @@ impl Accordion {
         }
         if !want_open.iter().any(|&b| b)
             && self.leaves[order[0]].piece.wants_room()
-            && fits_across(self.leaves[order[0]].piece.size_hint(Fold::Compact))
+            && fits_across(hint_of(&*self.leaves[order[0]].piece, Fold::Compact))
         {
             want_open[order[0]] = true;
         }
@@ -614,7 +650,7 @@ impl Accordion {
         let mut total_weight = 0.0_f32;
         for (i, leaf) in self.leaves.iter().enumerate() {
             let k = leaf.openness.value.clamp(0.0, 1.0);
-            let hint_open = leaf.piece.size_hint(Fold::Open);
+            let hint_open = hint_of(&*leaf.piece, Fold::Open);
             let desired_open = if horizontal { hint_open.x } else { hint_open.y };
             let w = spine_main + (desired_open - spine_main).max(0.0) * k * leaf.weight() * leaf.share;
             let w = if want_open[i] { w.max(spine_main + 12.0) } else { w };
@@ -632,7 +668,7 @@ impl Accordion {
             .iter()
             .enumerate()
             .map(|(i, leaf)| {
-                let hint = leaf.piece.size_hint(Fold::Compact);
+                let hint = hint_of(&*leaf.piece, Fold::Compact);
                 let need = if horizontal { hint.x } else { hint.y };
                 let k = leaf.openness.value.clamp(0.0, 1.0);
                 spine_main + if want_open[i] { (need - spine_main).max(0.0) * k } else { 0.0 }
@@ -648,24 +684,74 @@ impl Accordion {
         if packed {
             extra_scale = extra_scale.min(1.0);
         }
+        let mut spans: Vec<f32> =
+            (0..n).map(|i| (base[i] * base_scale + extras[i] * extra_scale).max(0.0)).collect();
+        let given = if packed { vec![false; n] } else { self.share_with_folded(&mut spans, &want_open, horizontal, spine_main) };
         let mut cursor = 0.0_f32;
         for (i, leaf) in self.leaves.iter_mut().enumerate() {
-            let span = (base[i] * base_scale + extras[i] * extra_scale).max(0.0);
+            let span = spans[i];
             let rect = if horizontal {
                 Rect::new(bounds.x + cursor, bounds.y, span, bounds.h)
             } else {
                 Rect::new(bounds.x, bounds.y + cursor, bounds.w, span)
             };
             cursor += span + gap;
-            let fold = Fold::from_rect(
+            let mut fold = Fold::from_rect(
                 rect,
-                leaf.piece.size_hint(Fold::Open),
-                leaf.piece.size_hint(Fold::Compact),
-                leaf.piece.size_hint(Fold::Spine),
+                hint_of(&*leaf.piece, Fold::Open),
+                hint_of(&*leaf.piece, Fold::Compact),
+                hint_of(&*leaf.piece, Fold::Spine),
             );
+            if given[i] && matches!(fold, Fold::Spine | Fold::Pip) {
+                fold = Fold::Compact; // cramped, but showing something beats a folded strip beside an empty card
+            }
             leaf.placement = Placement { rect, fold };
         }
         self.notify_children();
+    }
+
+    // roadmap: neighbour space share and shaving. After the usual split, an open piece may have ballooned past any
+    // use (a switch 434 px tall) because its neighbour couldn't open: the neighbour's compact size doesn't fit
+    // across the strip, so it was left a spine. Empty card helps nobody. So, only when such a folded neighbour exists
+    // (it wants room, it isn't packed away for lack of length): shave every open piece down to 1.5× its open size
+    // along the strip, pool the surplus, and hand it to the folded ones in proportion to what they'd like, provided
+    // each gets at least two spines' worth (less isn't worth the flicker). Those are drawn Compact, cramped across
+    // the strip but readable along it. With no folded neighbour to give to, pieces keep filling the window as before.
+    // Returns which leaves were given room.
+    fn share_with_folded(&self, spans: &mut [f32], want_open: &[bool], horizontal: bool, spine_main: f32) -> Vec<bool> {
+        let n = spans.len();
+        let mut given = vec![false; n];
+        let along = |h: Vec2| if horizontal { h.x } else { h.y };
+        let takers: Vec<usize> = (0..n).filter(|&i| !want_open[i] && self.leaves[i].piece.wants_room()).collect();
+        if takers.is_empty() {
+            return given;
+        }
+        let mut surplus = 0.0_f32;
+        for i in (0..n).filter(|&i| want_open[i]) {
+            let cap = along(hint_of(&*self.leaves[i].piece, Fold::Open)) * 1.5;
+            if spans[i] > cap {
+                surplus += spans[i] - cap;
+                spans[i] = cap;
+            }
+        }
+        let wants: Vec<f32> = takers.iter().map(|&i| along(hint_of(&*self.leaves[i].piece, Fold::Open)).max(1.0)).collect();
+        let total: f32 = wants.iter().sum();
+        let worth = takers.iter().zip(&wants).all(|(_, w)| surplus * w / total >= spine_main * 2.0);
+        if !worth {
+            // Not enough to open anyone usefully: undo the shave (the spans were only lowered, so recompute is cheap
+            // for the caller; here we simply hand the surplus back in the same proportions it came from).
+            let open: Vec<usize> = (0..n).filter(|&i| want_open[i]).collect();
+            let caps: f32 = open.iter().map(|&i| spans[i]).sum();
+            for &i in &open {
+                spans[i] += if caps > 0.0 { surplus * spans[i] / caps } else { 0.0 };
+            }
+            return given;
+        }
+        for (&i, w) in takers.iter().zip(&wants) {
+            spans[i] += surplus * w / total;
+            given[i] = true;
+        }
+        given
     }
 
     pub fn wants_keyboard(&self) -> bool {
@@ -718,6 +804,24 @@ impl Accordion {
             path.extend(rest);
         }
         Some(path)
+    }
+
+    /// Where the leaf at `path` is (a column's own rect for a path into a nested column).
+    pub(crate) fn rect_at(&self, path: &[usize]) -> Option<Rect> {
+        match path {
+            [] => None,
+            [i] => self.leaves.get(*i).map(|l| l.placement.rect),
+            [i, rest @ ..] => self.leaves.get(*i).and_then(|l| l.piece.as_accordion()).and_then(|a| a.rect_at(rest)),
+        }
+    }
+
+    /// The piece at `path` (see `focusables`), described in words.
+    pub(crate) fn describe_at(&self, path: &[usize]) -> Option<crate::describe::Description> {
+        match path {
+            [] => None,
+            [i] => self.leaves.get(*i).map(|l| l.piece.describe()),
+            [i, rest @ ..] => self.leaves.get(*i).and_then(|l| l.piece.as_accordion()).and_then(|a| a.describe_at(rest)),
+        }
     }
 
     /// Does the place at `path` (see `focusables`) take dropped files?
@@ -871,7 +975,8 @@ impl Accordion {
     pub fn next_frame_in(&self) -> f32 {
         self.leaves.iter().fold(f32::INFINITY, |acc, leaf| {
             let own = if leaf.openness.is_settled() { leaf.piece.next_frame_in() } else { 0.0 };
-            let own = if !self.awake && (own - BREATH_FRAME).abs() < 1e-6 { f32::INFINITY } else { own };
+            let resting = !self.awake || crate::motion::reduce_motion();
+            let own = if resting && (own - BREATH_FRAME).abs() < 1e-6 { f32::INFINITY } else { own };
             acc.min(own)
         })
     }
@@ -907,6 +1012,10 @@ impl Piece for Accordion {
 
     fn accepts_files(&self) -> bool {
         self.leaves.iter().any(|l| l.piece.accepts_files())
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        crate::describe::Description::new(crate::describe::Role::Group, self.title.clone())
     }
 
     // A folded column that holds an in-tray: the first piece inside that takes files gets them, and the column opens.
@@ -1022,7 +1131,7 @@ impl Piece for Accordion {
                 c.fill_rounded_rect(rect, 5.0, theme.spine);
                 c.stroke_rounded_rect(rect, 5.0, 1.0, theme.rim);
                 let first: String = self.title.chars().take(1).collect();
-                c.text(FontRole::Mono, &first, rect.center(), 12.0, theme.brass, Align::Center);
+                c.text(FontRole::Mono, &first, rect.center(), TEXT_NORMAL, theme.brass, Align::Center);
             }
             Fold::Pip => {
                 c.fill_circle(rect.center(), (rect.min_dim() * 0.42).max(2.5), theme.brass);
@@ -1045,6 +1154,10 @@ pub struct Pocket {
     pub awake: bool,
     pub tab_rect: Rect,
     pub body_rect: Rect,
+    /// Drawn on the closed tab instead of the `+` (the preferences gear, say).
+    pub tab_glyph: Option<crate::glyph::GlyphFn>,
+    /// No tab while closed: the pocket opens only from code or a shortcut (a kiosk's preferences).
+    pub tab_hidden: bool,
     breath_clock: f32,
 }
 
@@ -1060,8 +1173,16 @@ impl Pocket {
             awake: true,
             tab_rect: Rect::ZERO,
             body_rect: Rect::ZERO,
+            tab_glyph: None,
+            tab_hidden: false,
             breath_clock: 0.0,
         }
+    }
+
+    /// Show `glyph` on the closed tab instead of the `+`.
+    pub fn with_tab_glyph(mut self, glyph: crate::glyph::GlyphFn) -> Self {
+        self.tab_glyph = Some(glyph);
+        self
     }
 
     pub fn toggle(&mut self) {
@@ -1076,6 +1197,13 @@ impl Pocket {
 
     /// Reserves a non-overlapping edge lane from `available` and returns the remaining desk area.
     pub fn carve_lane(&mut self, available: Rect) -> Rect {
+        if self.tab_hidden && !self.open && self.slide.value < 0.01 {
+            // Hidden and shut: takes no room at all.
+            self.tab_rect = Rect::ZERO;
+            self.body_rect = Rect::ZERO;
+            self.contents.layout(Rect::ZERO);
+            return available;
+        }
         let tab_thick = 26.0_f32.min(available.min_dim() * 0.45);
         let open_extent = (self.preferred_size * self.slide.value)
             .min(match self.edge {
@@ -1144,7 +1272,7 @@ impl Pocket {
             return 0.0;
         }
         let breathing = self.open || !self.contents.is_empty();
-        let mut wait = if breathing && self.awake { BREATH_FRAME } else { f32::INFINITY };
+        let mut wait = if breathing && self.awake && !crate::motion::reduce_motion() { BREATH_FRAME } else { f32::INFINITY };
         if self.open {
             wait = wait.min(self.contents.next_frame_in());
         }
@@ -1197,6 +1325,20 @@ impl Pocket {
                         stroke_w,
                         x_col,
                     );
+                } else if let Some(g) = self.tab_glyph {
+                    // The pocket's own sign (the preferences gear) instead of the `+`.
+                    let r = (self.tab_rect.min_dim() * 0.42).min(11.0);
+                    let ctx = crate::glyph::GlyphCtx {
+                        rect: Rect::new(m.x - r, m.y - r, r * 2.0, r * 2.0),
+                        state: 0,
+                        states: 2,
+                        smooth: 0.0,
+                        t: self.breath_clock,
+                        flash: 0.0,
+                        theme,
+                        accent: theme.accent,
+                    };
+                    g(c, &ctx);
                 } else {
                     // Gently breathing `+` (~1/3 cycle/sec): floats a few px vertically & stretches height
                     let bob = breath * 2.8;
@@ -1272,6 +1414,18 @@ pub struct Desk {
     focus: Option<FocusAt>,
     /// The host's clipboard (`set_clipboard`); without one, copies go to temp files.
     clipboard: Option<crate::clipboard::ClipboardSink>,
+    /// The reader's preferences, and whether they're saved (only once the host loaded them).
+    user_prefs: crate::user_prefs::UserPrefs,
+    persist_prefs: bool,
+    prefs_panel: Option<crate::user_prefs::PrefsPanel>,
+    /// The system voice for Read aloud (`set_narrator`), and the last WHAT? entry handed to it.
+    narrator: Option<crate::speech::NarratorSink>,
+    spoken_seq: u64,
+    /// A screen reader is listening (the host says so): words go to it, not to Read aloud.
+    screen_reader: bool,
+    screen_reader_lines: Vec<(String, bool)>,
+    /// Key presses standing in for a screen reader's actions, handled at the start of the next frame.
+    injected: Vec<Event>,
     popup_rect: Rect,
     viewport: Vec2,
     focused: bool,
@@ -1298,6 +1452,14 @@ impl Desk {
             waker,
             popup_rect: Rect::ZERO,
             seen_changes: crate::var::changes(),
+            user_prefs: crate::user_prefs::UserPrefs::default(),
+            persist_prefs: false,
+            prefs_panel: None,
+            narrator: None,
+            spoken_seq: 0,
+            screen_reader: false,
+            screen_reader_lines: Vec::new(),
+            injected: Vec::new(),
             focus: None,
             clipboard: None,
             viewport: Vec2::new(800.0, 600.0),
@@ -1485,6 +1647,7 @@ impl Desk {
         nodes: Vec<RadialNode>,
         target: RadialVar,
     ) {
+        self.radial.set_text_scale(self.theme.text_scale);
         self.radial.open(title, anchor, self.viewport, nodes, target);
     }
 
@@ -1809,12 +1972,266 @@ impl Desk {
 
     /// Step global text readability scale (Ctrl+ / Ctrl-) immediately on the current frame.
     pub fn zoom_text(&mut self, delta: f32) {
-        self.theme.text_scale = (self.theme.text_scale + delta).clamp(0.75, 2.5);
+        self.theme.text_scale = crate::text_size::clamp_scale(self.theme.text_scale + delta);
+        self.remember_text_scale();
     }
 
     /// Reset global text readability scale back to 1.0 (Ctrl+0).
     pub fn reset_text_scale(&mut self) {
         self.theme.text_scale = 1.0;
+        self.remember_text_scale();
+    }
+
+    fn remember_text_scale(&mut self) {
+        let mut p = self.user_prefs.clone();
+        p.text_scale = self.theme.text_scale;
+        self.set_user_prefs(p);
+    }
+
+    // ----- The reader's preferences, Read aloud, screen readers ---------------------------------------------------
+
+    /// Load the reader's saved preferences (shared by every PaperPulp app) and save changes from now on. The
+    /// desktop host does this; a desk that never calls it uses defaults and never touches the file.
+    pub fn load_user_prefs(&mut self) {
+        self.persist_prefs = true;
+        let p = crate::user_prefs::UserPrefs::load();
+        self.set_user_prefs(p);
+    }
+
+    pub fn user_prefs(&self) -> &crate::user_prefs::UserPrefs {
+        &self.user_prefs
+    }
+
+    /// Change the reader's preferences: applied at once, shown in the panel, saved if loaded from disk.
+    pub fn set_user_prefs(&mut self, p: crate::user_prefs::UserPrefs) {
+        p.apply();
+        self.theme.text_scale = p.text_scale;
+        if let Some(panel) = &self.prefs_panel {
+            panel.show(&p);
+        }
+        if p != self.user_prefs {
+            self.user_prefs = p;
+            if self.persist_prefs {
+                let _ = self.user_prefs.save();
+            }
+        }
+    }
+
+    /// Add the preferences pocket (a gear tab on the left edge; `show_tab: false` hides the tab and keeps only the
+    /// Cmd/Ctrl+, shortcut, for kiosks). The desktop host adds it; an app can call this to place it earlier.
+    pub fn add_prefs_panel(&mut self, show_tab: bool) {
+        if let Some(panel) = &self.prefs_panel {
+            if let Some(p) = self.pockets.get_mut(panel.pocket) {
+                p.tab_hidden = !show_tab;
+            }
+            return;
+        }
+        let (mut pocket, panel) = crate::user_prefs::PrefsPanel::build(&self.user_prefs, self.pockets.len());
+        pocket.tab_hidden = !show_tab;
+        self.pockets.push(pocket);
+        self.prefs_panel = Some(panel);
+    }
+
+    /// Open or close the preferences (what Cmd/Ctrl+, does). Opening puts the focus on its first control.
+    pub fn toggle_prefs(&mut self) {
+        if self.prefs_panel.is_none() {
+            self.add_prefs_panel(false);
+        }
+        let Some(pi) = self.prefs_panel.as_ref().map(|p| p.pocket) else { return };
+        let Some(pocket) = self.pockets.get_mut(pi) else { return };
+        pocket.toggle();
+        if pocket.open {
+            pocket.slide.value = pocket.slide.value.max(0.25);
+            self.focus = Some(FocusAt::InPocket(pi, vec![0]));
+        } else if matches!(&self.focus, Some(FocusAt::InPocket(p, _)) if *p == pi) {
+            self.focus = (!pocket.tab_hidden).then_some(FocusAt::PocketTab(pi));
+        }
+        crate::var::note_change();
+    }
+
+    pub fn prefs_open(&self) -> bool {
+        self.prefs_panel.as_ref().and_then(|p| self.pockets.get(p.pocket)).is_some_and(|p| p.open)
+    }
+
+    /// The voice Read aloud speaks with (the desktop host installs the system's).
+    pub fn set_narrator(&mut self, sink: impl FnMut(crate::speech::Utterance) + 'static) {
+        self.narrator = Some(Box::new(sink));
+    }
+
+    /// The host says a screen reader is (or isn't) listening. While one is, everything that would be read aloud
+    /// goes to it instead (`take_screen_reader_lines`), so two voices never talk over each other.
+    pub fn set_screen_reader_active(&mut self, on: bool) {
+        self.screen_reader = on;
+    }
+
+    pub fn screen_reader_active(&self) -> bool {
+        self.screen_reader
+    }
+
+    /// Lines for the screen reader to announce, with whether each should interrupt (for the host's live region).
+    pub fn take_screen_reader_lines(&mut self) -> Vec<(String, bool)> {
+        std::mem::take(&mut self.screen_reader_lines)
+    }
+
+    // roadmap: see `access`. Walk the Tab-order places; for each, make sure its containers exist (a group per
+    // nested column, a group per pocket) and hang it under the innermost one. Bubbles hang off the root.
+    /// The desk as a screen reader sees it (see `access`).
+    pub fn access_tree(&self) -> crate::access::AccessTree {
+        use crate::access::{group, id_for, path_text, AccessNode, AccessTree, ROOT_ID};
+        let mut tree = AccessTree::default();
+        let mut made: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for (at, rect) in self.focusables() {
+            let (id, parent, desc) = match &at {
+                FocusAt::Main(path) => {
+                    let mut parent = ROOT_ID;
+                    for depth in 1..path.len() {
+                        let prefix = &path[..depth];
+                        let gid = id_for(&format!("main {}", path_text(prefix)));
+                        if made.insert(gid) {
+                            let name = self.main.describe_at(prefix).map(|d| d.name).unwrap_or_default();
+                            let r = self.main.rect_at(prefix).unwrap_or(Rect::ZERO);
+                            tree.nodes.push(group(gid, parent, r, name));
+                        }
+                        parent = gid;
+                    }
+                    let d = self.main.describe_at(path).unwrap_or_default();
+                    (id_for(&format!("main {}", path_text(path))), parent, d)
+                }
+                FocusAt::PocketTab(pi) | FocusAt::InPocket(pi, _) => {
+                    let Some(pocket) = self.pockets.get(*pi) else { continue };
+                    let pid = id_for(&format!("pocket {pi}"));
+                    if made.insert(pid) {
+                        let r = pocket.tab_rect.union(pocket.body_rect);
+                        tree.nodes.push(group(pid, ROOT_ID, r, pocket.title.clone()));
+                    }
+                    match &at {
+                        FocusAt::PocketTab(_) => {
+                            let d = self.describe_place(&at).unwrap_or_default();
+                            (id_for(&format!("pocket {pi} tab")), pid, d)
+                        }
+                        FocusAt::InPocket(_, path) => {
+                            let mut parent = pid;
+                            for depth in 1..path.len() {
+                                let prefix = &path[..depth];
+                                let gid = id_for(&format!("pocket {pi} {}", path_text(prefix)));
+                                if made.insert(gid) {
+                                    let name = pocket.contents.describe_at(prefix).map(|d| d.name).unwrap_or_default();
+                                    let r = pocket.contents.rect_at(prefix).unwrap_or(Rect::ZERO);
+                                    tree.nodes.push(group(gid, parent, r, name));
+                                }
+                                parent = gid;
+                            }
+                            let d = pocket.contents.describe_at(path).unwrap_or_default();
+                            (id_for(&format!("pocket {pi} {}", path_text(path))), parent, d)
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                FocusAt::Bubble(b) => {
+                    let d = self.describe_place(&at).unwrap_or_default();
+                    (id_for(&format!("bubble {}", b.seq())), ROOT_ID, d)
+                }
+            };
+            if self.focus.as_ref().is_some_and(|f| f.same(&at)) {
+                tree.focus = Some(id);
+            }
+            tree.nodes.push(AccessNode { id, parent, rect, desc, focusable: true });
+        }
+        tree
+    }
+
+    /// Do what a screen reader asks of the place with id `id` (from `access_tree`): move the focus there, and for
+    /// the other actions press the key a keyboard user would (Space to press, + / - to step). Returns whether the
+    /// place was found. The key is handled in the next frame, with all the usual routing.
+    pub fn access_action(&mut self, id: u64, action: crate::access::AccessAction) -> bool {
+        use crate::access::{AccessAction, id_for, path_text};
+        let address = |at: &FocusAt| match at {
+            FocusAt::Main(p) => format!("main {}", path_text(p)),
+            FocusAt::PocketTab(pi) => format!("pocket {pi} tab"),
+            FocusAt::InPocket(pi, p) => format!("pocket {pi} {}", path_text(p)),
+            FocusAt::Bubble(b) => format!("bubble {}", b.seq()),
+        };
+        let Some((at, _)) = self.focusables().into_iter().find(|(at, _)| id_for(&address(at)) == id) else { return false };
+        // Pages: a book has no "+", so stepping it turns its pages instead.
+        let paged = self.describe_place(&at).is_some_and(|d| d.actions.pages && !d.actions.increment);
+        self.focus = Some(at);
+        let key = match action {
+            AccessAction::Focus => None,
+            AccessAction::Click => Some(Key::Space),
+            AccessAction::Increment if paged => Some(Key::PageDown),
+            AccessAction::Decrement if paged => Some(Key::PageUp),
+            AccessAction::Increment => Some(Key::Char('+')),
+            AccessAction::Decrement => Some(Key::Char('-')),
+            AccessAction::NextPage => Some(Key::PageDown),
+            AccessAction::PreviousPage => Some(Key::PageUp),
+        };
+        if let Some(k) = key {
+            self.injected.push(Event::Key(k));
+        }
+        crate::var::note_change();
+        true
+    }
+
+    fn describe_place(&self, at: &FocusAt) -> Option<crate::describe::Description> {
+        use crate::describe::{Description, Role};
+        match at {
+            FocusAt::Main(path) => self.main.describe_at(path),
+            FocusAt::InPocket(pi, path) => self.pockets.get(*pi)?.contents.describe_at(path),
+            FocusAt::PocketTab(pi) => {
+                let p = self.pockets.get(*pi)?;
+                Some(Description::new(Role::Button, p.title.clone()).value(if p.open { "open" } else { "closed" }).clickable())
+            }
+            FocusAt::Bubble(b) => {
+                let entry = self.bubbles.voice.log().entries().into_iter().find(|e| e.seq == b.seq());
+                let text = entry.map(|e| crate::speech::spoken_entry(&e).0).unwrap_or_else(|| b.text());
+                Some(Description::new(Role::Label, text).clickable())
+            }
+        }
+    }
+
+    /// The place with the focus, described in words.
+    pub fn describe_focus(&self) -> Option<crate::describe::Description> {
+        self.describe_place(self.focus.as_ref()?)
+    }
+
+    /// Read the focused place aloud: its summary, then any long text (a book's open pages, a log's last run).
+    /// Pressed again while reading, it stops. Always spoken: the reader asked.
+    pub fn read_focused(&mut self) {
+        let words = self.describe_focus().map(|d| d.read_out()).unwrap_or_else(|| "Nothing is focused. Press Tab to move to something.".into());
+        crate::speech::say(words, crate::speech::SpeechKind::Requested);
+    }
+
+    // roadmap: new WHAT? entries (by sequence number) become utterances alongside anything pieces asked to say;
+    // each is sent to the screen reader if one is listening, else to the narrator if the reader wants that kind.
+    // The sequence mark always advances, so switching Read aloud on later doesn't replay the backlog.
+    fn deliver_speech(&mut self) {
+        let mut out = Vec::new();
+        let log = self.bubbles.voice.log();
+        for e in log.entries() {
+            if e.seq > self.spoken_seq && !e.speaker_name.is_empty() {
+                self.spoken_seq = e.seq;
+                let (text, kind) = crate::speech::spoken_entry(&e);
+                out.push(crate::speech::Utterance { text, kind, interrupt: false, rate: 1.0 });
+            }
+        }
+        out.extend(crate::speech::take());
+        for mut u in out {
+            if self.screen_reader {
+                self.screen_reader_lines.push((u.text, u.interrupt));
+            } else if crate::speech::wanted(u.kind, &self.user_prefs.read_aloud) {
+                if let Some(narrator) = self.narrator.as_mut() {
+                    u.rate = self.user_prefs.speech_rate;
+                    narrator(u);
+                } else if u.kind == crate::speech::SpeechKind::Requested {
+                    // Asked for, and there's no voice: say so rather than stay silent.
+                    let _ = self.popup(crate::widgets::Popup::text(
+                        "No voice is available here. Read aloud uses the system's speech: built into macOS and \
+                         Windows; on Linux and the Raspberry Pi, install speech-dispatcher (sudo apt install \
+                         speech-dispatcher).",
+                    ));
+                }
+            }
+        }
     }
 
     /// Tell the desk whether its window has focus. Unfocused, breathing hints freeze in place and
@@ -1853,6 +2270,7 @@ impl Desk {
             area = pocket.carve_lane(area);
         }
 
+        crate::text_size::set_reader_scale(self.theme.text_scale);
         self.main.layout(area);
     }
 
@@ -1860,6 +2278,7 @@ impl Desk {
     /// Open the radial wheel and attach up to 3 recent dialogue notes (within the last 24 hours)
     /// spoken by `speaker`, so the user can glance at what that piece said under its star menu.
     fn open_radial_with_history(&mut self, speaker: Option<Speaker>, req: RadialRequest, viewport: Vec2) {
+        self.radial.set_text_scale(self.theme.text_scale);
         self.radial.open(req.title, req.anchor, viewport, req.nodes, req.target);
         if let Some(sp) = speaker {
             let now = self.bubbles.now();
@@ -1888,7 +2307,8 @@ impl Desk {
         self.popups.retain(|p| !p.handle().is_dismissed());
         self.layout(viewport);
         self.layout_bubbles(viewport, 0.0);
-        for ev in events {
+        let injected = std::mem::take(&mut self.injected);
+        for ev in injected.iter().chain(events.iter()) {
             match *ev {
                 Event::Key(Key::ZoomIn) => {
                     self.zoom_text(0.15);
@@ -1902,6 +2322,31 @@ impl Desk {
                 }
                 Event::Key(Key::ZoomReset) => {
                     self.reset_text_scale();
+                    self.layout(viewport);
+                    continue;
+                }
+                Event::Key(Key::Preferences) => {
+                    self.toggle_prefs();
+                    self.layout(viewport);
+                    continue;
+                }
+                Event::Key(Key::ReadAloud) => {
+                    self.read_focused();
+                    continue;
+                }
+                // Escape inside the preferences (or with nothing focused) closes them.
+                Event::Key(Key::Escape)
+                    if self.prefs_open()
+                        && !self.radial.is_open()
+                        && match &self.focus {
+                            None => true,
+                            Some(FocusAt::InPocket(p, _)) => self.prefs_panel.as_ref().is_some_and(|pp| pp.pocket == *p),
+                            _ => false,
+                        }
+                        && !self.main.wants_keyboard()
+                        && !self.pockets.iter().any(|p| p.contents.wants_keyboard()) =>
+                {
+                    self.toggle_prefs();
                     self.layout(viewport);
                     continue;
                 }
@@ -2035,6 +2480,7 @@ impl Desk {
         self.dialogue_sheet.step(dt);
         self.layout(viewport);
         self.layout_bubbles(viewport, dt);
+        self.radial.set_text_scale(self.theme.text_scale);
         self.radial.fit_to_viewport(viewport);
 
         // Where the focus ring goes, worked out before the canvas borrows the text engine.
@@ -2065,11 +2511,27 @@ impl Desk {
         self.dialogue_sheet.draw(&mut canvas, viewport, &self.theme, &self.bubbles.voice.log());
         self.radial.draw(&mut canvas, viewport, &self.theme);
         // Everything that changed before this point is on screen now.
+        let list = canvas.finish();
         self.seen_changes = crate::var::changes();
         // Copies asked for this frame go out now. Their outcome bumps the change count after the line above, so the
         // asking piece gets another frame to show it.
         crate::clipboard::deliver(&mut self.clipboard);
-        canvas.finish()
+        // The reader's panel: settings changed there take effect (and are saved) now.
+        if let Some(panel) = &self.prefs_panel {
+            let seen = panel.read(&self.user_prefs);
+            let sample = panel.sample.take_pressed();
+            if seen != self.user_prefs {
+                self.set_user_prefs(seen);
+            }
+            if sample {
+                crate::speech::say(
+                    "This is how Read aloud sounds. Fred, in Accounting, says: the boiler budget is fine.",
+                    crate::speech::SpeechKind::Requested,
+                );
+            }
+        }
+        self.deliver_speech();
+        list
     }
 
     /// Seconds until anything on the desk needs a new frame if left untouched.
@@ -2561,5 +3023,320 @@ mod sleep_tests {
         }
         settle(&mut desk);
         assert!(desk.next_frame_in().is_infinite(), "trail caught up with the needle: {}", desk.next_frame_in());
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use crate::speech::{SpeechKind, Utterance};
+    use crate::widgets::{Button, DialGauge};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn frames(desk: &mut Desk, vp: Vec2, n: usize, events: &[Event]) {
+        let _ = desk.frame(vp, 0.016, events);
+        for _ in 1..n {
+            let _ = desk.frame(vp, 0.016, &[]);
+        }
+    }
+
+    fn key(desk: &mut Desk, vp: Vec2, k: Key) {
+        frames(desk, vp, 4, &[Event::Key(k)]);
+    }
+
+    /// A desk with a pretend voice that keeps what it's told.
+    fn listening_desk() -> (Desk, Rc<RefCell<Vec<Utterance>>>, Vec2) {
+        crate::user_prefs::UserPrefs::default().apply();
+        let mut desk = Desk::new().with_layout(LayoutStyle::Shelf);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let ear = heard.clone();
+        desk.set_narrator(move |u| ear.borrow_mut().push(u));
+        (desk, heard, Vec2::new(900.0, 420.0))
+    }
+
+    fn read_aloud_on(desk: &mut Desk) {
+        let mut p = desk.user_prefs().clone();
+        p.read_aloud.on = true;
+        desk.set_user_prefs(p);
+    }
+
+    #[test]
+    fn the_preferences_shortcut_opens_them_focused_and_escape_closes_them() {
+        let (mut desk, _, vp) = listening_desk();
+        desk.add(Button::new("Go"));
+        desk.add_prefs_panel(false);
+        frames(&mut desk, vp, 30, &[]);
+        let before = desk.main.placements()[0].rect.w;
+        key(&mut desk, vp, Key::Preferences);
+        assert!(desk.prefs_open());
+        let pi = desk.prefs_panel.as_ref().unwrap().pocket;
+        assert!(matches!(&desk.focus, Some(FocusAt::InPocket(p, path)) if *p == pi && path == &vec![0]), "focus on the first control");
+        key(&mut desk, vp, Key::Escape);
+        assert!(!desk.prefs_open(), "Escape closes them");
+        frames(&mut desk, vp, 60, &[]);
+        assert!((desk.main.placements()[0].rect.w - before).abs() < 1.0, "a hidden tab takes no room");
+    }
+
+    #[test]
+    fn switching_read_aloud_on_in_the_panel_takes_effect() {
+        let (mut desk, heard, vp) = listening_desk();
+        let go = desk.add(Button::new("Fred"));
+        desk.add_prefs_panel(true);
+        frames(&mut desk, vp, 30, &[]);
+        key(&mut desk, vp, Key::Preferences);
+        key(&mut desk, vp, Key::Space); // the "Read aloud" switch has the focus
+        assert!(desk.user_prefs().read_aloud.on, "the panel's switch changed the preference");
+        desk.say(go, "The boiler budget is fine.");
+        frames(&mut desk, vp, 4, &[]);
+        let said: Vec<String> = heard.borrow().iter().map(|u| u.text.clone()).collect();
+        assert!(said.iter().any(|t| t == "Fred says: The boiler budget is fine."), "{said:?}");
+    }
+
+    #[test]
+    fn read_aloud_follows_the_readers_choices() {
+        let (mut desk, heard, vp) = listening_desk();
+        let a = desk.add(Button::new("Chrono"));
+        frames(&mut desk, vp, 10, &[]);
+        desk.say(a, "Quiet, Read aloud is off.");
+        frames(&mut desk, vp, 3, &[]);
+        assert!(heard.borrow().is_empty(), "off by default");
+        read_aloud_on(&mut desk);
+        let mut p = desk.user_prefs().clone();
+        p.read_aloud.thinks = false;
+        p.speech_rate = 1.4;
+        desk.set_user_prefs(p);
+        desk.think(a, "Is it getting warm in here?");
+        desk.ask(a, "Lunch time?", &[("Yes, please", "yes"), ("No thanks", "no")]);
+        frames(&mut desk, vp, 3, &[]);
+        let h = heard.borrow();
+        assert_eq!(h.len(), 1, "thoughts switched off; the question is read: {h:?}");
+        assert_eq!(h[0].text, "Chrono asks: Lunch time? Answers: 1, Yes, please. 2, No thanks.");
+        assert_eq!(h[0].kind, SpeechKind::Asks);
+        assert_eq!(h[0].rate, 1.4);
+        assert!(!h[0].interrupt);
+    }
+
+    #[test]
+    fn an_alarm_cuts_in_and_a_screen_reader_gets_everything_instead() {
+        let (mut desk, heard, vp) = listening_desk();
+        read_aloud_on(&mut desk);
+        let psi = Var::new(100.0);
+        desk.add(DialGauge::new("Boiler #2 Pressure", psi.clone()).with_range(0.0, 200.0, "PSI").with_safety_high(150.0));
+        frames(&mut desk, vp, 10, &[]);
+        psi.set(163.0);
+        frames(&mut desk, vp, 10, &[]);
+        let alarm = heard.borrow().iter().find(|u| u.kind == SpeechKind::Alarm).cloned().expect("alarm spoken");
+        assert!(alarm.interrupt && alarm.text.starts_with("Boiler #2 Pressure: alarm, 163"), "{alarm:?}");
+
+        heard.borrow_mut().clear();
+        desk.set_screen_reader_active(true);
+        let b = desk.add(Button::new("Che"));
+        frames(&mut desk, vp, 10, &[]);
+        desk.say(b, "Floor's wet.");
+        frames(&mut desk, vp, 3, &[]);
+        assert!(heard.borrow().is_empty(), "the screen reader speaks, not us");
+        let lines = desk.take_screen_reader_lines();
+        assert!(lines.iter().any(|(t, _)| t == "Che says: Floor's wet."), "{lines:?}");
+    }
+
+    #[test]
+    fn the_read_key_reads_the_focused_piece_even_with_read_aloud_off() {
+        let (mut desk, heard, vp) = listening_desk();
+        let psi = Var::new(163.0);
+        let g = desk.add(DialGauge::new("Boiler #2 Pressure", psi).with_range(0.0, 200.0, "PSI").with_safety_high(150.0));
+        frames(&mut desk, vp, 10, &[]);
+        heard.borrow_mut().clear();
+        desk.set_focus(Some(g));
+        key(&mut desk, vp, Key::ReadAloud);
+        let h = heard.borrow();
+        let read = h.iter().find(|u| u.kind == SpeechKind::Requested).expect("read on request");
+        assert_eq!(read.text, "Boiler #2 Pressure, alarm, not acknowledged, 163 PSI, gauge");
+    }
+
+    #[test]
+    fn reduce_motion_stops_springs_and_breathing() {
+        let (mut desk, _, vp) = listening_desk();
+        let mut p = desk.user_prefs().clone();
+        p.reduce_motion = true;
+        desk.set_user_prefs(p);
+        let mut s = Spring::snappy(0.0);
+        s.set_target(1.0);
+        s.step(0.016);
+        assert_eq!(s.value, 1.0, "arrives at once");
+        let mut pocket = Pocket::new("Tools", Edge::Right, 200.0);
+        pocket.contents.add(Button::new("Hammer"));
+        desk.add_pocket(pocket);
+        frames(&mut desk, vp, 30, &[]);
+        assert_eq!(desk.next_frame_in(), f32::INFINITY, "a pocket tab no longer breathes");
+        crate::user_prefs::UserPrefs::default().apply();
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+    use crate::access::{AccessAction, ROOT_ID};
+    use crate::describe::Role;
+    use crate::widgets::{Button, DialGauge, ScrubNumber};
+
+    fn frames(desk: &mut Desk, vp: Vec2, n: usize) {
+        for _ in 0..n {
+            let _ = desk.frame(vp, 0.016, &[]);
+        }
+    }
+
+    fn node<'a>(t: &'a crate::access::AccessTree, name: &str) -> &'a crate::access::AccessNode {
+        t.nodes.iter().find(|n| n.desc.name == name).unwrap_or_else(|| panic!("no node called {name}"))
+    }
+
+    #[test]
+    fn the_tree_follows_columns_and_pockets_and_keeps_folded_pieces_described() {
+        let mut desk = Desk::new().with_layout(LayoutStyle::Shelf);
+        let psi = Var::new(163.0);
+        desk.add(DialGauge::new("Boiler #2 Pressure", psi).with_range(0.0, 200.0, "PSI").with_safety_high(150.0));
+        let mut col = Accordion::vertical("Controls");
+        col.add(Button::new("Run"));
+        col.add(Button::new("Stop"));
+        desk.add(col);
+        let mut pocket = Pocket::new("Tools", Edge::Right, 220.0);
+        pocket.contents.add(Button::new("Hammer"));
+        let tools = desk.add_pocket(pocket);
+        desk.pocket_mut(tools).unwrap().toggle();
+        frames(&mut desk, Vec2::new(900.0, 420.0), 40);
+        let t = desk.access_tree();
+        let column = node(&t, "Controls");
+        assert_eq!((column.desc.role, column.parent, column.focusable), (Role::Group, ROOT_ID, false));
+        assert_eq!(t.children_of(column.id), [node(&t, "Run").id, node(&t, "Stop").id]);
+        let hammer = node(&t, "Hammer");
+        let pocket_group = t.nodes.iter().find(|n| n.id == hammer.parent).unwrap();
+        assert_eq!(pocket_group.desc.name, "Tools");
+        assert!(t.children_of(pocket_group.id).len() == 2, "the tab and the hammer");
+
+        // Squeeze the window until the gauge folds: still there, still fully described, same id.
+        let gauge_id = node(&t, "Boiler #2 Pressure").id;
+        frames(&mut desk, Vec2::new(260.0, 160.0), 60);
+        let small = desk.access_tree();
+        let g = small.nodes.iter().find(|n| n.id == gauge_id).expect("same id after a resize");
+        assert!(desk.main.placements()[0].fold != Fold::Open, "folded in the small window");
+        assert_eq!(g.desc.spoken(), "Boiler #2 Pressure, alarm, not acknowledged, 163 PSI, gauge");
+    }
+
+    #[test]
+    fn a_book_reads_on_past_its_first_spread_and_turns_pages_for_a_screen_reader() {
+        use crate::widgets::Book;
+        let mut desk = Desk::new().with_layout(LayoutStyle::Shelf);
+        let story: String = (1..=40).map(|i| format!("Chapter {i} begins here, and then the fox walks a little further. ")).collect();
+        let book = Book::new("The Fox", story);
+        let page = book.page_var();
+        desk.add(book);
+        let vp = Vec2::new(900.0, 420.0);
+        frames(&mut desk, vp, 60);
+        let t = desk.access_tree();
+        let id = node(&t, "The Fox").id;
+        let first = node(&t, "The Fox").desc.clone();
+        assert!(first.value.as_deref().unwrap_or("").starts_with("page"), "{:?}", first.value);
+        let read_on = first.read_out();
+        assert!(read_on.contains("Chapter 1 ") && read_on.contains("Chapter 40 "), "reads on to the end, not one spread");
+        assert!(!first.text.as_deref().unwrap_or("").contains("Chapter 40 "), "the summary is just the open pages");
+
+        assert!(desk.access_action(id, AccessAction::NextPage));
+        frames(&mut desk, vp, 40);
+        assert!(page.get() > 0, "the scroll gesture turned the page");
+        let later = desk.access_tree().nodes.into_iter().find(|n| n.id == id).unwrap().desc;
+        assert_ne!(later.value, first.value, "the description follows the page");
+        assert!(!later.read_out().contains("Chapter 1 begins"), "reading on starts from the new page");
+    }
+
+    #[test]
+    fn actions_arrive_as_the_keys_a_keyboard_user_would_press() {
+        let mut desk = Desk::new().with_layout(LayoutStyle::Shelf);
+        let hit = PulseVar::new();
+        desk.add(Button::new("Run").with_var(hit.clone()));
+        let scrub = ScrubNumber::new("Flow", 5.0, 0.0, 10.0, 1.0);
+        let flow = scrub.value_var();
+        desk.add(scrub);
+        let vp = Vec2::new(700.0, 300.0);
+        frames(&mut desk, vp, 30);
+        let t = desk.access_tree();
+        let (run, flow_id) = (node(&t, "Run").id, node(&t, "Flow").id);
+        assert!(desk.access_action(run, AccessAction::Click));
+        frames(&mut desk, vp, 3);
+        assert!(hit.take_pressed(), "Click pressed the button");
+        assert!(desk.access_action(flow_id, AccessAction::Increment));
+        frames(&mut desk, vp, 2);
+        assert!(desk.access_action(flow_id, AccessAction::Increment));
+        frames(&mut desk, vp, 2);
+        assert_eq!(flow.get(), 7.0);
+        assert_eq!(desk.access_tree().focus, Some(flow_id), "the screen reader's focus is the desk's focus");
+        assert!(!desk.access_action(12345, AccessAction::Click), "an unknown id does nothing");
+    }
+}
+
+#[cfg(test)]
+mod reader_size_tests {
+    use super::*;
+    use crate::widgets::controls::RockerSwitch;
+    use crate::widgets::gauge::DialGauge;
+
+    #[test]
+    fn a_rocker_widens_for_its_marks_and_both_halves_match() {
+        let short = RockerSwitch::new("Drive", false).with_marks("LO", "HI");
+        let long = RockerSwitch::new("Does it fit?", false).with_marks("False", "True");
+        assert_eq!(short.size_hint(Fold::Open).x, 112.0, "short marks keep the usual size");
+        let w = long.size_hint(Fold::Open).x;
+        // Each half fits the longer mark ("False", 5 mono characters at Normal) with air either side.
+        let half = (w - 30.0) / 2.0;
+        assert!(half >= 5.0 * crate::text_size::MONO_ADVANCE * crate::text_size::TEXT_NORMAL + 16.0 - 0.01, "{w}");
+        assert!(long.size_hint(Fold::Compact).x < w, "compact is snugger");
+    }
+
+    #[test]
+    fn words_grow_with_the_reader_and_instruments_mostly_dont() {
+        let rocker = RockerSwitch::new("Drive", false);
+        let gauge = DialGauge::new("Boiler", crate::var::Var::new(1.0));
+        crate::text_size::set_reader_scale(2.0);
+        let (r2, g2) = (hint_of(&rocker, Fold::Open), hint_of(&gauge, Fold::Open));
+        assert_eq!(hint_of(&rocker, Fold::Spine), rocker.size_hint(Fold::Spine), "a spine is a spine");
+        crate::text_size::set_reader_scale(1.0);
+        let (r1, g1) = (hint_of(&rocker, Fold::Open), hint_of(&gauge, Fold::Open));
+        assert!((r2.x / r1.x - 2.0).abs() < 1e-3, "a switch is all words: twice the room at twice the text");
+        assert!(g2.x / g1.x < 1.3, "a gauge is mostly dial: only its title row grows ({} -> {})", g1.x, g2.x);
+    }
+
+    #[test]
+    fn a_folded_neighbour_gets_the_room_a_small_piece_would_waste() {
+        let mut desk = Desk::new().with_layout(LayoutStyle::Stack);
+        desk.add(crate::widgets::controls::ToggleSwitch::new("Pump", true));
+        desk.add(crate::widgets::teleprinter::Teleprinter::new("Plant Log"));
+        let vp = Vec2::new(160.0, 500.0); // too narrow for the printer's compact width: it would be a strip
+        for _ in 0..60 {
+            let _ = desk.frame(vp, 0.016, &[]);
+        }
+        let p = desk.main.placements();
+        assert!(p[0].rect.h < 200.0, "the switch stops near its own size: {:?}", p[0].rect);
+        assert_eq!(p[1].fold, Fold::Compact, "the printer gets the rest, cramped but showing");
+        assert!(p[1].rect.h > 300.0, "{:?}", p[1].rect);
+        // With room for everyone, nothing is shaved: pieces still fill the window.
+        let wide = Vec2::new(900.0, 600.0);
+        for _ in 0..60 {
+            let _ = desk.frame(wide, 0.016, &[]);
+        }
+        let p = desk.main.placements();
+        assert!(p.iter().all(|q| q.fold == Fold::Open) && p.iter().map(|q| q.rect.w).sum::<f32>() > 850.0);
+    }
+
+    #[test]
+    fn a_lone_piece_never_folds_below_its_plain_size() {
+        let mut desk = Desk::new();
+        desk.theme.text_scale = 2.5;
+        desk.add(crate::widgets::teleprinter::Teleprinter::new("Log"));
+        let vp = Vec2::new(480.0, 300.0);
+        for _ in 0..10 {
+            let _ = desk.frame(vp, 0.016, &[]);
+        }
+        let p = desk.main.placements()[0];
+        assert_eq!(p.fold, Fold::Compact, "alone in a small window at 2.5×: crowded, but not hidden");
+        assert!(p.rect.w > 400.0);
     }
 }

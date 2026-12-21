@@ -17,6 +17,7 @@ use crate::text::{Align, FontRole};
 use crate::var::Var;
 use crate::widgets::controls::LedColor;
 use crate::widgets::slider::Orientation;
+use crate::text_size::{TEXT_LARGE, TEXT_SMALL};
 
 // ============================================================================
 // 1a. BarMeter — Horizontal / Vertical Segmented Linear Bar & Progress Gauge
@@ -152,6 +153,25 @@ impl BoundPiece for BarMeter {
 }
 
 impl Piece for BarMeter {
+    fn wordiness(&self) -> f32 {
+        0.5 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        let v = self.value.get();
+        let unit = if self.unit.is_empty() { String::new() } else { format!(" {}", self.unit) };
+        let d = crate::describe::Description::new(crate::describe::Role::Gauge, self.title.clone())
+            .value(format!("{v:.1}{unit}"))
+            .numeric(v as f64, self.min_val as f64, self.max_val as f64, 0.0);
+        if self.danger_high.is_some_and(|h| v >= h) {
+            d.alarm("danger")
+        } else if self.warn_high.is_some_and(|h| v >= h) {
+            d.alarm("warning")
+        } else {
+            d
+        }
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -234,7 +254,7 @@ impl Piece for BarMeter {
                     c.fill_rounded_rect(Rect::new(track.x, track.bottom() - fh, track.w, fh), 2.5, cur_col);
                 }
                 let first: String = self.title.chars().take(1).collect();
-                c.text(FontRole::Mono, &first, Vec2::new(rect.center().x, rect.y + 8.0), 9.0, theme.ink_muted, Align::Center);
+                c.text(FontRole::Mono, &first, Vec2::new(rect.center().x, rect.y + 8.0), TEXT_SMALL, theme.ink_muted, Align::Center);
             }
             Fold::Compact | Fold::Open => {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
@@ -248,8 +268,7 @@ impl Piece for BarMeter {
 
                 match self.orientation {
                     Orientation::Horizontal => {
-                        c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.y + 13.0), 10.5, theme.accent, Align::Left);
-                        c.text(FontRole::Mono, &readout, Vec2::new(rect.right() - 10.0, rect.y + 13.0), 9.5, theme.brass, Align::Right);
+                        crate::pages::header_row(c, &self.title, Vec2::new(rect.x + 10.0, rect.y + 13.0), theme.accent, &readout, rect.right() - 10.0, theme.brass);
                         let bar = Rect::new(rect.x + 10.0, rect.y + 24.0, (rect.w - 20.0).max(8.0), (rect.h - 34.0).clamp(8.0, 26.0));
                         c.fill_rounded_rect(bar, 4.0, theme.desk);
                         c.stroke_rounded_rect(bar, 4.0, 1.0, theme.rim);
@@ -281,7 +300,7 @@ impl Piece for BarMeter {
                         }
                     }
                     Orientation::Vertical => {
-                        c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 13.0), 10.0, theme.accent, Align::Center);
+                        c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 13.0), TEXT_LARGE, theme.accent, Align::Center);
                         let bar = Rect::new(rect.x + 14.0, rect.y + 24.0, (rect.w - 28.0).max(10.0), (rect.h - 46.0).max(12.0));
                         c.fill_rounded_rect(bar, 4.0, theme.desk);
                         c.stroke_rounded_rect(bar, 4.0, 1.0, theme.rim);
@@ -311,7 +330,7 @@ impl Piece for BarMeter {
                             let py = inner.bottom() - inner.h * self.peak.clamp(0.0, 1.0);
                             c.stroke_line(Vec2::new(inner.x, py), Vec2::new(inner.right(), py), 2.0, [0.96, 0.94, 0.88, 0.95]);
                         }
-                        c.text(FontRole::Mono, &readout, Vec2::new(rect.center().x, rect.bottom() - 10.0), 8.5, theme.brass, Align::Center);
+                        c.text(FontRole::Mono, &readout, Vec2::new(rect.center().x, rect.bottom() - 10.0), TEXT_SMALL, theme.brass, Align::Center);
                     }
                 }
             }
@@ -1055,6 +1074,16 @@ impl BoundPiece for CabinProgress {
 }
 
 impl Piece for CabinProgress {
+    fn wordiness(&self) -> f32 {
+        0.5 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        let p = self.progress.get().clamp(0.0, 1.0);
+        let value = if p >= 0.999 { "done".to_string() } else { format!("{:.0} percent", p * 100.0) };
+        crate::describe::Description::new(crate::describe::Role::Gauge, self.title.clone()).value(value).numeric(p as f64, 0.0, 1.0, 0.0)
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -1195,7 +1224,7 @@ impl Piece for CabinProgress {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
                 c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
                 if rect.h >= 54.0 && rect.w >= 54.0 {
-                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 9.0, rect.y + 13.0), 10.5, theme.accent, Align::Left);
+                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 9.0, rect.y + 13.0), TEXT_LARGE, theme.accent, Align::Left);
                 }
                 let box_r = Self::blueprint_rect(rect, self.form);
                 let active = Self::resolve_form_for_area(self.form, box_r.w, box_r.h);
@@ -1401,6 +1430,16 @@ impl BoundPiece for DigitalReadout {
 }
 
 impl Piece for DigitalReadout {
+    fn wordiness(&self) -> f32 {
+        0.3 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        let v = self.value.get();
+        let unit = if self.unit.is_empty() { String::new() } else { format!(" {}", self.unit) };
+        crate::describe::Description::new(crate::describe::Role::Gauge, self.title.clone()).value(format!("{v:.*}{unit}", self.decimals))
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -1504,7 +1543,7 @@ impl Piece for DigitalReadout {
             Fold::Compact | Fold::Open => {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
                 c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
-                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.y + 13.0), 10.5, theme.accent, Align::Left);
+                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.y + 13.0), TEXT_LARGE, theme.accent, Align::Left);
                 let right_txt = match &self.stamp {
                     Some((msg, _)) => msg.clone(),
                     None => {
@@ -1522,7 +1561,7 @@ impl Piece for DigitalReadout {
                 };
                 if !right_txt.is_empty() {
                     let col = if self.stamp.is_some() { theme.brass } else { theme.ink_muted };
-                    c.text(FontRole::Mono, &right_txt, Vec2::new(rect.right() - 10.0, rect.y + 13.0), 9.0, col, Align::Right);
+                    c.text(FontRole::Mono, &right_txt, Vec2::new(rect.right() - 10.0, rect.y + 13.0), TEXT_SMALL, col, Align::Right);
                 }
 
                 // Recessed LCD / LED glass bezel with authentic hardware aspect ratio (centered vertically)

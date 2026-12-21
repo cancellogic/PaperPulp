@@ -295,6 +295,55 @@ Proposal, from the user's sketch:
   can't drift apart: + / − nudge when focused; engaged, arrows step, PageUp / PageDown go ten, Home / End go to the
   ends, Escape / Enter / Tab let go.
 
+## 15. One type scale (session 26d)
+
+- **The reader sizes text; widgets only choose a step.** `text_size`: Tiny 0.66, Small 0.8, Normal 1 (12 px), Large
+  1.2, Huge 1.5: the usual 1.2-step type ladder, rounded. Labels and values Normal; units, captions, chart ticks Small;
+  titles and button words Large. Nothing uses Tiny by default. The reader's multiplier (`Theme::text_scale`,
+  0.5..=2.5, saved in `user_prefs`) is applied once, on the canvas.
+- **No hidden multipliers.** The canvas used to multiply every size by 1.15; it's gone, so a size in the code is the
+  size on screen at 1×. Today's look survives almost unchanged (most labels were "10.5", i.e. 12.1 px).
+- **Instruments are sized to themselves.** Face text (gauge digits, units, status word, OFF flag, E / F) divides out
+  the reader's multiplier (`text_size::instrument`, via `Canvas::text_scale`), because the dial doesn't grow with
+  Cmd+. Bigger digits come from the DIGITAL petal or a bigger piece.
+- **Star menus scale as a whole:** petals, ring, hub and title pill grow with the multiplier; labels are Normal; the
+  big quiet numeral is sized to its petal.
+- **Layout makes room (26f).** Pieces give `size_hint` at 1×; the accordion scales Open and Compact hints by the
+  reader's multiplier (`text_size::hint_factor`, a UI-thread switch the desk sets before layout) times
+  `Piece::wordiness` (1 = all words; instruments ~0.2). Existing folding (`Fold::from_rect`) then does the rest:
+  when the window can't give the room, pieces fold rather than squeeze their words. A lone piece gets the whole desk
+  and never folds below its 1× compact size (folding only helps if a neighbour gets the room). Columns already share
+  one width (the column takes its widest member's want). Builder methods say *what* a piece is, never *how* to lay
+  it out: no `.shrinky()`.
+- **Headers:** `pages::header_row` for every title + readout row: one line, else the readout stacks its number over
+  its unit, then the title is trimmed with "…" (`text_size::fit_width`). The teleprinter's header also grows with
+  its title's line height; other pieces' header bars don't yet (titles can sit tight to the content at 2×).
+- **Teleprinter as a reader's piece:** reader-size print, natural-width paper, fade or WRAP for rows past the edge,
+  1 MiB roll, ticker-tape spine. Clicking it is "I'm reading this": its layout weight rubber-bands (climbs while
+  narrower than its columns, eases back inside a dead band, ≥ 1.02 so it stays urgent) for 3 minutes or until a
+  click elsewhere.
+
+## 14. Accessibility: words for triangles (session 26)
+
+- **One description, two listeners.** `Piece::describe -> Description` (role, name, value, alarm, toggled, numeric
+  range, long text, actions) feeds both Read aloud and the screen-reader tree, so they can't disagree. `spoken()`
+  orders words the screen-reader way (name, alarm, value, role); long text is read only when asked for.
+- **The tree is the Tab order.** `Desk::access_tree` walks `focusables()`: nested columns become groups, pockets
+  become groups beside their tab, bubbles hang off the root. Ids are hashed from addresses, so they survive resizes.
+  Folded pieces stay fully described. Actions become key presses (`injected`, handled next frame), so every piece's
+  own key handling and the star menus are reused rather than duplicated.
+- **Core stays library-free.** `access` and `speech` are plain Rust; the desktop host translates to AccessKit
+  (`access_host.rs`) and drives the system voice (`voice.rs`) by running `say` / `spd-say` / `espeak-ng` /
+  PowerShell with text on stdin, never through a shell. One voice thread: alarms interrupt, otherwise the newest
+  waiting line wins (WHAT? holds the history). A web host could map the same tree to ARIA.
+- **Two voices never overlap.** When a screen reader is listening, everything that would be read aloud goes to the
+  AccessKit live region instead (assertive for alarms).
+- **Preferences belong to the person** (`user_prefs.rs`): one private file for every PaperPulp app, written with the
+  `prefs` helpers. Reduced motion and bubble linger are UI-thread switches (thread-local, like `var::changes`), so
+  every piece honours them unasked; reduced motion also stops alarm flashing (photosensitivity). A desk touches the
+  file only when the host calls `load_user_prefs`, so tests never read the reader's real settings.
+- **Number keys on star menus**: 1..9, 0; drawn on the petals and read with each item. Ten petals at most.
+
 ## 13. Files in (session 25)
 
 - Dropped files don't travel in `Event` (it's `Copy`, and a path isn't): the host calls `Desk::drop_files(paths, at)`

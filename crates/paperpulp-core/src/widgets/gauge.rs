@@ -58,6 +58,7 @@ use crate::piece::{BoundPiece, Event, Fold, Key, Piece, Theme, Touch};
 use crate::radial::{RadialNode, RadialRequest, RadialVar};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
+use crate::text_size::{instrument, TEXT_LARGE, TEXT_NORMAL, TEXT_SMALL};
 
 /// Hysteresis on every band edge, as a fraction of the gauge span.
 const HYSTERESIS: f32 = 0.02;
@@ -602,6 +603,9 @@ impl DialGauge {
             let high = self.safety_high.is_some_and(|s| v >= s - HYSTERESIS * self.span());
             if self.state != GaugeState::Unsafe {
                 self.alarm_unacked = true;
+                // Heard as well as seen: Read aloud (if the reader wants alarms) or a screen reader cuts in with it.
+                let unit = if self.unit.is_empty() { String::new() } else { format!(" {}", self.unit) };
+                crate::speech::say(format!("{}: alarm, {}{unit}", self.title, self.format_value(v)), crate::speech::SpeechKind::Alarm);
                 self.excursion = match self.excursion {
                     Some((w, side)) if side == high => Some((if high { w.max(v) } else { w.min(v) }, high)),
                     _ => Some((v, high)),
@@ -653,7 +657,8 @@ impl DialGauge {
     }
 
     fn flash_on(&self) -> bool {
-        (self.now() * FLASH_HZ).fract() < 0.5
+        // Reduced motion: a latched alarm glows steadily rather than flashing (also kinder to photosensitive eyes).
+        crate::motion::reduce_motion() || (self.now() * FLASH_HZ).fract() < 0.5
     }
 
     fn rim_mode(&self) -> RimMode {
@@ -688,8 +693,9 @@ impl DialGauge {
         if self.show_min_max {
             nodes.push(RadialNode::leaf("Reset min/max", CMD_RESET_MIN_MAX).with_glyph(glyph::undo));
         }
-        // One button that flip-flops: SIZE grows the digits, size shrinks them back.
-        let size_label = if self.big_digits { "size" } else { "SIZE" };
+        // One petal that flip-flops the readout: DIGITAL makes the digits big, digital puts them back. (Not "size":
+        // that word belongs to text size, and two Sizes in one menu would compete.)
+        let size_label = if self.big_digits { "digital" } else { "DIGITAL" };
         nodes.push(RadialNode::leaf(size_label, CMD_SIZE).with_glyph(glyph::zoom));
         nodes
     }
@@ -923,6 +929,24 @@ impl BoundPiece for DialGauge {
 }
 
 impl Piece for DialGauge {
+    fn wordiness(&self) -> f32 {
+        0.25 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        let v = self.value.get();
+        let unit = if self.unit.is_empty() { String::new() } else { format!(" {}", self.unit) };
+        let d = crate::describe::Description::new(crate::describe::Role::Gauge, self.title.clone())
+            .value(format!("{}{unit}", self.format_value(v)))
+            .numeric(v as f64, self.min_val as f64, self.max_val as f64, 0.0);
+        match (self.state, self.alarm_unacked) {
+            (GaugeState::Unsafe, true) => d.alarm("alarm, not acknowledged"),
+            (GaugeState::Unsafe, false) => d.alarm("alarm"),
+            (GaugeState::Caution, _) => d.alarm("caution"),
+            (GaugeState::Normal, _) => d,
+        }
+    }
+
     fn key(&mut self, key: Key, rect: Rect, fold: Fold) -> Touch {
         match key {
             Key::Space | Key::Enter if matches!(fold, Fold::Open | Fold::Compact) => {
@@ -1023,7 +1047,7 @@ impl Piece for DialGauge {
         let now = self.now();
         let mut wait = f32::INFINITY;
         // An unacknowledged alarm flashes at FLASH_HZ, focused or not: wake for each on/off edge.
-        if self.state == GaugeState::Unsafe && self.alarm_unacked {
+        if self.state == GaugeState::Unsafe && self.alarm_unacked && !crate::motion::reduce_motion() {
             let phase = (now * FLASH_HZ).fract();
             let edge = if phase < 0.5 { 0.5 } else { 1.0 };
             wait = wait.min(((edge - phase) / FLASH_HZ) as f32);
@@ -1126,7 +1150,7 @@ impl Piece for DialGauge {
                     c.fill_rounded_rect(Rect::new(track.x, track.bottom() - fh, track.w, fh), 3.0, needle_col);
                 }
                 let first: String = self.title.chars().take(1).collect();
-                c.text(FontRole::Mono, &first, Vec2::new(rect.center().x, rect.y + 9.0), 9.5, theme.ink_muted, Align::Center);
+                c.text(FontRole::Mono, &first, Vec2::new(rect.center().x, rect.y + 9.0), TEXT_SMALL, theme.ink_muted, Align::Center);
             }
             Fold::Compact | Fold::Open => {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
@@ -1136,7 +1160,7 @@ impl Piece for DialGauge {
                     if self.dragging { 1.8 } else { 1.2 },
                     if self.dragging { needle_col } else { theme.rim },
                 );
-                let (title, tsz) = Self::fit_text(c, FontRole::Ui, &self.title, rect.w - 20.0, 11.5, 8.5);
+                let (title, tsz) = Self::fit_text(c, FontRole::Ui, &self.title, rect.w - 20.0, TEXT_LARGE, TEXT_SMALL);
                 let grown = self.grow.value.clamp(0.0, 1.0);
                 if grown <= 0.02 {
                     c.text(FontRole::Ui, &title, Vec2::new(rect.x + 10.0, rect.y + 15.0), tsz, theme.accent, Align::Left);
@@ -1214,8 +1238,8 @@ impl Piece for DialGauge {
                     if r >= 38.0 {
                         let lr = r * 0.54;
                         let low_col = if self.operating.is_some() && self.livery != Livery::White { YELLOW } else { paint.ink };
-                        c.text(FontRole::Mono, e, Self::polar(center, Self::angle_for(0.0), lr), 9.5, low_col, Align::Center);
-                        c.text(FontRole::Mono, f, Self::polar(center, Self::angle_for(1.0), lr), 9.5, paint.ink, Align::Center);
+                        c.text(FontRole::Mono, e, Self::polar(center, Self::angle_for(0.0), lr), instrument(c, TEXT_SMALL), low_col, Align::Center);
+                        c.text(FontRole::Mono, f, Self::polar(center, Self::angle_for(1.0), lr), instrument(c, TEXT_SMALL), paint.ink, Align::Center);
                     }
                 }
 
@@ -1241,14 +1265,17 @@ impl Piece for DialGauge {
                 // Upper-face message: alarm text, else the app's status word.
                 if let Some((msg, short, col)) = self.face_message() {
                     // Fit inside the upper face, between the scale's tick tips.
-                    let size = (r * 0.17).clamp(8.0, 11.0);
-                    let (mut txt, mut sz) = Self::fit_text(c, FontRole::Mono, &msg, r * 1.35, size, 7.5);
+                    // Face text belongs to the instrument: sized by its radius (never below Small at 1×), and the same
+                    // on screen at any reader text size, since the face doesn't grow with Cmd+.
+                    let face = instrument(c, 1.0);
+                    let size = (r * 0.2).clamp(TEXT_SMALL, 12.5) * face;
+                    let (mut txt, mut sz) = Self::fit_text(c, FontRole::Mono, &msg, r * 1.35, size, TEXT_SMALL * face);
                     if txt != msg {
-                        (txt, sz) = Self::fit_text(c, FontRole::Mono, &short, r * 1.05, size, 7.0);
+                        (txt, sz) = Self::fit_text(c, FontRole::Mono, &short, r * 1.05, size, TEXT_SMALL * face);
                     }
                     c.text(FontRole::Mono, &txt, Vec2::new(center.x, center.y - r * 0.36), sz, col, Align::Center);
                     if self.alarm_unacked && r >= 45.0 {
-                        c.text(FontRole::Mono, "hub menu: ack", Vec2::new(center.x, center.y - r * 0.22), 7.5, paint.muted, Align::Center);
+                        c.text(FontRole::Mono, "hub menu: ack", Vec2::new(center.x, center.y - r * 0.22), TEXT_SMALL * face, paint.muted, Align::Center);
                     }
                 }
 
@@ -1258,8 +1285,10 @@ impl Piece for DialGauge {
                 let vcol = if self.state == GaugeState::Unsafe { RED } else { paint.ink };
                 // Big digits grow up toward the hub; drawn before the needle so the needle stays on top.
                 let ds = self.digit_scale.value.clamp(0.0, 1.0);
-                let base = (r * 0.26).clamp(10.0, 15.0);
-                let big = (base * BIG_DIGITS).min(r * 0.62);
+                // Instrument digits: sized to the face, not the type scale, and deaf to Cmd+ (DIGITAL grows them).
+                let face = instrument(c, 1.0);
+                let base = (r * 0.3).clamp(11.5, 17.25) * face;
+                let big = (base * BIG_DIGITS).min(r * 0.62 * face);
                 let (vtxt, vsz) = Self::fit_text(c, FontRole::Mono, &vtxt, r * 1.5, base + (big - base) * ds, base);
                 c.text(FontRole::Mono, &vtxt, Vec2::new(center.x, center.y + r * (0.56 - 0.08 * ds)), vsz, vcol, Align::Center);
                 if r >= 36.0 {
@@ -1279,9 +1308,9 @@ impl Piece for DialGauge {
                         (None, true) => {}
                     }
                     let room = r * 1.2;
-                    let fits = |c: &mut dyn Canvas, o: &str| c.measure_text(FontRole::Mono, o, 7.0).x <= room;
+                    let fits = |c: &mut dyn Canvas, o: &str| c.measure_text(FontRole::Mono, o, TEXT_SMALL * face).x <= room;
                     if let Some(pick) = options.iter().find(|o| fits(c, o)).or(options.last()) {
-                        let (txt, sz) = Self::fit_text(c, FontRole::Mono, pick, room, 9.0, 7.0);
+                        let (txt, sz) = Self::fit_text(c, FontRole::Mono, pick, room, TEXT_SMALL * face, TEXT_SMALL * face);
                         c.text(FontRole::Mono, &txt, Vec2::new(center.x, center.y + r * (0.80 + 0.07 * ds)), sz, paint.muted, Align::Center);
                     }
                 }
@@ -1324,7 +1353,7 @@ impl Piece for DialGauge {
                         FontRole::Mono,
                         "OFF",
                         flag.center(),
-                        (fh * 0.62).clamp(8.0, 12.5),
+                        instrument(c, (fh * 0.71).clamp(9.2, 14.4)), // the OFF flag is part of the instrument
                         RED,
                         Align::Center,
                     );
@@ -1409,6 +1438,15 @@ impl BoundPiece for WatchFace {
 }
 
 impl Piece for WatchFace {
+    fn wordiness(&self) -> f32 {
+        0.25 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        let running = if self.running.get() { "" } else { ", paused" };
+        crate::describe::Description::new(crate::describe::Role::Clock, self.title.clone()).value(format!("{}{running}", self.readout())).clickable()
+    }
+
     fn key(&mut self, key: Key, rect: Rect, fold: Fold) -> Touch {
         match key {
             Key::Space | Key::Enter => crate::piece::click_center(self, rect, fold),
@@ -1485,14 +1523,14 @@ impl Piece for WatchFace {
             Fold::Compact | Fold::Open => {
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
                 c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
-                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), 11.5, theme.accent, Align::Left);
-                c.text(
-                    FontRole::Mono,
+                crate::pages::header_row(
+                    c,
+                    &self.title,
+                    Vec2::new(rect.x + 12.0, rect.y + 15.0),
+                    theme.accent,
                     if running { "RUN" } else { "HOLD" },
-                    Vec2::new(rect.right() - 12.0, rect.y + 15.0),
-                    9.5,
+                    rect.right() - 12.0,
                     if running { theme.brass } else { theme.ink_muted },
-                    Align::Right,
                 );
 
                 let top_pad = 24.0;
@@ -1531,7 +1569,7 @@ impl Piece for WatchFace {
                 c.fill_circle(center, 3.5, theme.brass);
 
                 let stamp = self.readout();
-                c.text(FontRole::Mono, &stamp, Vec2::new(rect.center().x, rect.bottom() - 11.0), 10.5, theme.ink_muted, Align::Center);
+                c.text(FontRole::Mono, &stamp, Vec2::new(rect.center().x, rect.bottom() - 11.0), TEXT_NORMAL, theme.ink_muted, Align::Center);
             }
         }
     }
@@ -1718,7 +1756,7 @@ mod tests {
         let req = g.take_radial_request().expect("hub star requests a radial menu");
         let ids: Vec<_> = req.nodes.iter().map(|n| n.label.clone()).collect();
         assert!(ids.iter().any(|l| l.contains("Acknowledge")) && ids.iter().any(|l| l.contains("min/max")), "{ids:?}");
-        assert!(ids.iter().any(|l| l == "SIZE") && !ids.iter().any(|l| l.contains("Reset all")), "{ids:?}");
+        assert!(ids.iter().any(|l| l == "DIGITAL") && !ids.iter().any(|l| l.contains("Reset all")), "{ids:?}");
         assert!(g.take_radial_request().is_none(), "one request per click");
 
         req.target.send(CMD_RESET_MIN_MAX);
@@ -1733,7 +1771,7 @@ mod tests {
         req.target.send(CMD_SIZE);
         at(&mut g, &v, 12.0, 110.0);
         assert!(g.big_digits());
-        assert!(g.menu_nodes().iter().any(|n| n.label == "size"), "lower-case once big: press again to shrink");
+        assert!(g.menu_nodes().iter().any(|n| n.label == "digital"), "lower-case once big: press again to shrink");
         req.target.send(CMD_SIZE);
         at(&mut g, &v, 13.0, 110.0);
         assert!(!g.big_digits(), "Size toggles back");

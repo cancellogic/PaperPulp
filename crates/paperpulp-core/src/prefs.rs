@@ -165,7 +165,7 @@ pub fn sanitize_app_slug(raw: &str) -> Option<String> {
 }
 
 /// OS-specific private config root belonging exclusively to the current user.
-fn private_config_root() -> Option<PathBuf> {
+pub(crate) fn private_config_root() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var_os("HOME")?;

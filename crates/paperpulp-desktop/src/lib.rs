@@ -7,6 +7,10 @@ use paperpulp_core::{Desk, Event, Key, Vec2};
 
 /// Everything needed to build and open a PaperPulp desktop app in one import:
 /// `use paperpulp_desktop::prelude::*;`
+pub mod voice;
+#[cfg(feature = "accessibility")]
+mod access_host;
+
 pub mod prelude {
     pub use paperpulp_core::prelude::*;
     pub use crate::{show, DesktopApp};
@@ -20,7 +24,7 @@ use paperpulp_wgpu::OverlayRenderer;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
@@ -229,12 +233,41 @@ pub struct DesktopApp {
     moved_during_drag: bool,
     /// Ask winit for X11 (XWayland) instead of Wayland: winit 0.30 has no file drops on Wayland.
     prefer_x11: bool,
+    /// For the accessibility adapter, which must be made with the window (see `resumed`).
+    proxy: Option<EventLoopProxy<HostEvent>>,
+    #[cfg(feature = "accessibility")]
+    access: Option<accesskit_winit::Adapter>,
+    /// The latest line for the screen reader's announcement region, and whether it interrupts.
+    #[cfg(feature = "accessibility")]
+    announce: Option<(String, bool)>,
+}
+
+/// What other threads (and the accessibility adapter) send the event loop.
+pub enum HostEvent {
+    /// A `Waker` fired: draw soon.
+    Wake,
+    /// A screen reader started, asked for something, or went away.
+    #[cfg(feature = "accessibility")]
+    Access(accesskit_winit::Event),
+}
+
+#[cfg(feature = "accessibility")]
+impl From<accesskit_winit::Event> for HostEvent {
+    fn from(e: accesskit_winit::Event) -> Self {
+        HostEvent::Access(e)
+    }
 }
 
 impl DesktopApp {
-    pub fn new(title: impl Into<String>, #[allow(unused_mut)] mut desk: Desk) -> Self {
+    pub fn new(title: impl Into<String>, mut desk: Desk) -> Self {
         #[cfg(feature = "clipboard")]
         Self::install_clipboard(&mut desk);
+        // The reader's own settings (shared by every PaperPulp app), their gear tab, and the system voice.
+        desk.load_user_prefs();
+        desk.add_prefs_panel(true);
+        if let Some(voice) = voice::system_voice() {
+            desk.set_narrator(voice);
+        }
         Self {
             title: title.into(),
             initial_size: (960.0, 560.0),
@@ -253,7 +286,19 @@ impl DesktopApp {
             file_drag: false,
             moved_during_drag: false,
             prefer_x11: std::env::var("PAPERPULP_X11").is_ok_and(|v| v.trim() == "1"),
+            proxy: None,
+            #[cfg(feature = "accessibility")]
+            access: None,
+            #[cfg(feature = "accessibility")]
+            announce: None,
         }
+    }
+
+    /// No gear tab for the reader's preferences (a kiosk, an instrument panel). Cmd/Ctrl+, still opens them: an app
+    /// shouldn't be able to lock a reader out of their own reading settings.
+    pub fn without_prefs_tab(mut self) -> Self {
+        self.desk.add_prefs_panel(false);
+        self
     }
 
     /// Linux: run under X11 (XWayland) rather than Wayland, because winit 0.30 delivers dropped files on X11, macOS
@@ -337,7 +382,13 @@ impl DesktopApp {
     }
 
     pub fn run(mut self) -> Result<(), winit::error::EventLoopError> {
-        let mut builder = EventLoop::builder();
+        // `PAPERPULP_SNAPSHOT=out.png`: draw the app once, without a window, and stop (README pictures, checking a
+        // layout at another text size with `PAPERPULP_TEXT_SCALE=1.5`).
+        if let Some(path) = std::env::var_os("PAPERPULP_SNAPSHOT") {
+            self.snapshot(std::path::Path::new(&path));
+            return Ok(());
+        }
+        let mut builder = EventLoop::<HostEvent>::with_user_event();
         #[cfg(target_os = "linux")]
         if self.prefer_x11 {
             use winit::platform::x11::EventLoopBuilderExtX11;
@@ -347,10 +398,52 @@ impl DesktopApp {
         event_loop.set_control_flow(ControlFlow::Poll);
         // Other threads (bubbles via `Voice`, data feeds with a waker) wake the loop through this proxy.
         let proxy = event_loop.create_proxy();
+        self.proxy = Some(proxy.clone());
         self.desk.waker().set_hook(move || {
-            let _ = proxy.send_event(());
+            let _ = proxy.send_event(HostEvent::Wake);
         });
         event_loop.run_app(&mut self)
+    }
+
+    /// The window's first second and a half, drawn on the CPU at 2× into a PNG. Never opens a window or a GPU.
+    fn snapshot(&mut self, path: &std::path::Path) {
+        if let Some(scale) = std::env::var("PAPERPULP_TEXT_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
+            self.desk.theme.text_scale = scale.clamp(paperpulp_core::text_size::SCALE_MIN, paperpulp_core::text_size::SCALE_MAX);
+        }
+        let viewport = Vec2::new(self.initial_size.0 as f32, self.initial_size.1 as f32);
+        for _ in 0..90 {
+            let _ = self.desk.frame(viewport, 1.0 / 60.0, &[]);
+        }
+        let list = self.desk.frame(viewport, 1.0 / 60.0, &[]);
+        let fb = paperpulp_core::testkit::Framebuffer::rasterize(&list, viewport.x as u32 * 2, viewport.y as u32 * 2);
+        match fb.save_png(path) {
+            Ok(()) => println!("PaperPulp snapshot: {}", path.display()),
+            Err(e) => eprintln!("PaperPulp snapshot {} failed: {e}", path.display()),
+        }
+    }
+
+    /// Give the screen reader the desk as it is now (only does any work while one is listening). Takes just the
+    /// fields it needs, so it can run while the GPU state is borrowed for a frame.
+    #[cfg(feature = "accessibility")]
+    fn push_tree(
+        access: &mut Option<accesskit_winit::Adapter>,
+        desk: &mut Desk,
+        title: &str,
+        announce: &mut Option<(String, bool)>,
+        scale: f64,
+    ) {
+        if let Some(line) = desk.take_screen_reader_lines().pop() {
+            *announce = Some(line);
+        }
+        let Some(access) = access.as_mut() else { return };
+        let tree = desk.access_tree();
+        access.update_if_active(|| access_host::tree_update(&tree, title, scale, announce.as_ref()));
+    }
+
+    #[cfg(feature = "accessibility")]
+    fn push_access_tree(&mut self) {
+        let scale = self.scale() as f64;
+        Self::push_tree(&mut self.access, &mut self.desk, &self.title, &mut self.announce, scale);
     }
 
     fn scale(&self) -> f32 {
@@ -358,9 +451,29 @@ impl DesktopApp {
     }
 }
 
-impl ApplicationHandler for DesktopApp {
-    /// A `Waker` fired on some thread: draw soon.
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+impl ApplicationHandler<HostEvent> for DesktopApp {
+    /// A `Waker` fired on some thread (draw soon), or the screen reader wants something.
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: HostEvent) {
+        match event {
+            HostEvent::Wake => {}
+            #[cfg(feature = "accessibility")]
+            HostEvent::Access(e) => {
+                use accesskit_winit::WindowEvent as Ak;
+                match e.window_event {
+                    Ak::InitialTreeRequested => {
+                        // A screen reader is listening: from now on bubbles and alarms go to it, not Read aloud.
+                        self.desk.set_screen_reader_active(true);
+                        self.push_access_tree();
+                    }
+                    Ak::ActionRequested(req) => {
+                        if let Some(a) = access_host::action(req.action) {
+                            self.desk.access_action(req.target_node.0, a);
+                        }
+                    }
+                    Ak::AccessibilityDeactivated => self.desk.set_screen_reader_active(false),
+                }
+            }
+        }
         self.needs_redraw = true;
     }
 
@@ -369,13 +482,27 @@ impl ApplicationHandler for DesktopApp {
             let attrs = Window::default_attributes()
                 .with_title(&self.title)
                 .with_inner_size(LogicalSize::new(self.initial_size.0, self.initial_size.1));
+            // The accessibility adapter has to exist before the window is first shown.
+            #[cfg(feature = "accessibility")]
+            let attrs = attrs.with_visible(false);
             let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+            #[cfg(feature = "accessibility")]
+            {
+                if let Some(proxy) = self.proxy.clone() {
+                    self.access = Some(accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, proxy));
+                }
+                window.set_visible(true);
+            }
             self.gpu = Some(GpuState::new(window, self.msaa));
             self.last_frame = Instant::now();
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        #[cfg(feature = "accessibility")]
+        if let (Some(access), Some(gpu)) = (self.access.as_mut(), self.gpu.as_ref()) {
+            access.process_event(&gpu.window, &event);
+        }
         let scale = self.scale();
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -442,6 +569,8 @@ impl ApplicationHandler for DesktopApp {
                                 Some('+' | '=') => Some(Key::ZoomIn),
                                 Some('-' | '_') => Some(Key::ZoomOut),
                                 Some('0') => Some(Key::ZoomReset),
+                                Some(',') => Some(Key::Preferences),
+                                Some('r' | 'R') if self.modifiers.shift_key() => Some(Key::ReadAloud),
                                 _ => None,
                             }
                         } else {
@@ -491,6 +620,10 @@ impl ApplicationHandler for DesktopApp {
                     let hook_dt = (now - self.last_hook).as_secs_f32().clamp(0.0, MAX_FRAME_DT);
                     self.last_hook = now;
                     hook(&mut self.desk, hook_dt);
+                }
+                #[cfg(feature = "accessibility")]
+                if self.desk.screen_reader_active() {
+                    Self::push_tree(&mut self.access, &mut self.desk, &self.title, &mut self.announce, scale as f64);
                 }
 
                 let frame = match gpu.surface.get_current_texture() {

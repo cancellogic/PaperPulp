@@ -1,3 +1,5 @@
+// Release builds on Windows are windowed apps: no black console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Paper instead of scrolling (`cargo run --example paper_bench`).
 //!
 //! A book (two-page spread), a spiral notebook bound on the left, and a reporter's pad bound on the top. Click the

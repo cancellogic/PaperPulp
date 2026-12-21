@@ -21,8 +21,9 @@
 //! *Shelf.* Books sharing a `Shelf` start as spines; taking one down puts the open one back. Close (star menu)
 //! puts it away. A book asks the layout for room (`wants_room`) only while it's out.
 //!
-//! *Star menu.* A dark star in a yellow disc in the title strip: Close book, Prior page, Next page, Text +, Text -.
-//! Text +/- set this book's own print size (a large-print edition), leaving the rest of the desk alone; Ctrl+ / Ctrl-
+//! *Star menu.* A dark star in a yellow disc in the title strip: Close book, Prior page, Next page, Size (Larger /
+//! Smaller), Copy page, Copy all, Save .txt.
+//! Size sets this book's own print size (a large-print edition), leaving the rest of the desk alone; Ctrl+ / Ctrl-
 //! still zoom everything.
 //!
 //! *Spine.* The title is a snapshot too, replayed rotated a quarter turn, so it reads top to bottom.
@@ -43,6 +44,7 @@ use crate::piece::{Event, Fold, Key, Piece, Theme, Touch};
 use crate::radial::RadialRequest;
 use crate::text::{Align, FontRole};
 use crate::var::{TextVar, Var};
+use crate::text_size::{TEXT_NORMAL, TEXT_SMALL};
 
 /// Flat paper and its ink. Linear light: a warm off-white, a soft near-black.
 pub(crate) const PAPER: [f32; 4] = [0.93, 0.90, 0.80, 1.0];
@@ -52,7 +54,7 @@ const GUTTER: [f32; 4] = [0.0, 0.0, 0.0, 0.16];
 
 /// One page at print size 1.0. Every book page is this shape; cards scale it.
 const PAPER_SIZE: Vec2 = Vec2 { x: 250.0, y: 324.0 };
-const TEXT: PageText = PageText { font: 11.0, leading: 1.32, margin: [16.0, 14.0, 16.0, 24.0] };
+const TEXT: PageText = PageText { font: TEXT_NORMAL, leading: 1.32, margin: [16.0, 14.0, 16.0, 24.0] };
 
 static NEXT_BOOK: AtomicU64 = AtomicU64::new(1);
 
@@ -384,7 +386,7 @@ impl Book {
         draw_lines(c, lines, area, line_h, style.font * s, PAGE_INK);
         if idx < count {
             let folio = format!("{}", idx + 1);
-            c.text(FontRole::Ui, &folio, Vec2::new(r.center().x, r.bottom() - 11.0 * s), 9.0 * s, FOLIO_INK, Align::Center);
+            c.text(FontRole::Ui, &folio, Vec2::new(r.center().x, r.bottom() - 11.0 * s), TEXT_SMALL * s, FOLIO_INK, Align::Center);
         }
     }
 
@@ -470,7 +472,7 @@ impl Book {
             c.fill_path(&tail.build(), FillRule::NonZero, [0.78, 0.16, 0.18, 1.0]);
         }
         // The title, drawn once flat and replayed a quarter turn clockwise so it reads top to bottom.
-        let size = (rect.w * 0.42).clamp(7.0, 12.0);
+        let size = (rect.w * 0.48).clamp(TEXT_SMALL, 13.8); // a spine title fits its spine
         let probe = c.measure_text(FontRole::Ui, &self.title, size);
         let key = probe.x.to_bits() ^ probe.y.to_bits().rotate_left(11);
         let mut cache = self.spine_title.borrow_mut();
@@ -497,6 +499,37 @@ pub(crate) fn leaf_edge(c: &mut dyn Canvas, page: Rect, hinge_x: f32, k: f32) {
 }
 
 impl Piece for Book {
+    // roadmap: the pages being shown (both sides of an open spread) are the text to read; laid-out pages exist
+    // once the piece has been drawn, and before that the whole text stands in. Closed: just the title.
+    fn describe(&self) -> crate::describe::Description {
+        let d = crate::describe::Description::new(crate::describe::Role::Document, self.title.clone()).clickable();
+        if self.closed {
+            return d.value("closed");
+        }
+        let first = self.r.shown();
+        let count = self.r.count.get().max(1);
+        let pages = self.pages.borrow();
+        let both = self.r.two_up.get() && first + 1 < count;
+        let text = if pages.count() > 1 || !pages.page_text(0).is_empty() {
+            let mut t = pages.page_text(first);
+            if both {
+                t.push('\n');
+                t.push_str(&pages.page_text(first + 1));
+            }
+            t
+        } else {
+            self.text.get()
+        };
+        let rest: Vec<String> = (first..count).map(|i| pages.page_text(i)).collect();
+        let more = if pages.count() > 1 || !pages.page_text(0).is_empty() { rest.join("\n") } else { text.clone() };
+        let where_ = if both {
+            format!("pages {} and {} of {count}", first + 1, first + 2)
+        } else {
+            format!("page {} of {count}", first + 1)
+        };
+        d.value(where_).text(text).more_text(more).pageable()
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -616,7 +649,7 @@ impl Piece for Book {
                     // Engaged: every key, arrows included, goes to this book.
                     c.stroke_rounded_rect(rect.inset(1.5, 1.5), theme.radius, 2.4, theme.accent);
                 }
-                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), 11.5, theme.accent, Align::Left);
+
                 self.r.two_up.set(fold == Fold::Open);
                 self.pages.borrow_mut().prepare(c, || self.text.get(), self.text.version(), PAPER_SIZE, &self.r.style(TEXT));
                 self.r.after_prepare(self.pages.borrow().count());
@@ -625,7 +658,7 @@ impl Piece for Book {
                     None => format!("{} / {}", self.r.page.get().min(self.r.count.get() - 1) + 1, self.r.count.get()),
                 };
                 let folio_col = if self.r.stamp.is_some() { theme.brass } else { theme.ink_muted };
-                c.text(FontRole::Mono, &folio, Vec2::new(rect.right() - 30.0, rect.y + 15.0), 9.5, folio_col, Align::Right);
+                crate::pages::header_row(c, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), theme.accent, &folio, rect.right() - 30.0, folio_col);
                 menu_star(c, Self::star_at(rect), theme.ink);
                 let area = Self::page_area(rect);
                 if fold == Fold::Open {
@@ -842,12 +875,21 @@ mod tests {
         let _ = desk.frame(vp, 0.016, &[Event::PointerUp(star)]);
         frames(desk, vp, 30);
         assert!(desk.radial.is_open(), "the star opens a menu");
-        // Petals come in menu order.
-        let order = ["Close book", "Prior page", "Next page", "Text +", "Text -", "Copy page", "Copy all", "Save .txt"];
-        let i = order.iter().position(|o| o.split('/').any(|l| l == label)).unwrap_or_else(|| panic!("no {label} petal"));
+        // Petals come in menu order; Larger and Smaller live in the Size petal's own ring.
+        let order = ["Close book", "Prior page", "Next page", "Size", "Copy page", "Copy all", "Save .txt"];
+        let (outer, inner) = match label {
+            "Larger" => ("Size", Some('1')),
+            "Smaller" => ("Size", Some('2')),
+            other => (other, None),
+        };
+        let i = order.iter().position(|o| o.split('/').any(|l| l == outer)).unwrap_or_else(|| panic!("no {label} petal"));
         let slot = desk.radial.spoke_slots()[i];
         let _ = desk.frame(vp, 0.016, &[Event::PointerDown(slot.center)]);
         let _ = desk.frame(vp, 0.016, &[Event::PointerUp(slot.center)]);
+        frames(desk, vp, 30);
+        if let Some(k) = inner {
+            let _ = desk.frame(vp, 0.016, &[Event::Key(crate::piece::Key::Char(k))]);
+        }
         frames(desk, vp, 60);
     }
 
@@ -875,15 +917,15 @@ mod tests {
         let middle = (before / 2) & !1;
         page.set(middle);
         frames(&mut desk, vp, 2);
-        pick(&mut desk, vp, id, "Text +");
-        pick(&mut desk, vp, id, "Text +");
+        pick(&mut desk, vp, id, "Larger");
+        pick(&mut desk, vp, id, "Larger");
         let landed = page.get();
         let after = end_page(&mut desk);
         assert!(after > before, "bigger print, more pages: last spread {before} -> {after}");
         let (was, now) = (middle as f32 / before.max(1) as f32, landed as f32 / after.max(1) as f32);
         assert!((was - now).abs() < 0.12, "same point in the story: {was:.2} vs {now:.2}");
-        pick(&mut desk, vp, id, "Text -");
-        pick(&mut desk, vp, id, "Text -");
+        pick(&mut desk, vp, id, "Smaller");
+        pick(&mut desk, vp, id, "Smaller");
         assert_eq!(end_page(&mut desk), before, "and back to the normal edition");
         page.set(0);
         frames(&mut desk, vp, 2);

@@ -63,6 +63,7 @@ use crate::radial::{RadialNode, RadialRequest, RadialVar};
 use crate::testkit::Framebuffer;
 use crate::text::{Align, FontRole, TextEngine};
 use crate::var::Var;
+use crate::text_size::{fit_width, TEXT_LARGE, TEXT_NORMAL, TEXT_SMALL};
 
 const CMD_SAVE_VALUES: &str = "chart.save.values";
 const CMD_SAVE_CHART: &str = "chart.save.chart";
@@ -1012,6 +1013,11 @@ impl RotaryChart {
         crate::save_sheet::save_framebuffer_png(&fb, path)
     }
 
+    /// The header row (`pages::header_row`): title left, readout ending at `right_x`.
+    fn draw_header(c: &mut dyn Canvas, rect: Rect, title: &str, readout: &str, right_x: f32, theme: &Theme) {
+        crate::pages::header_row(c, title, Vec2::new(rect.x + 12.0, rect.y + 15.0), theme.accent, readout, right_x, theme.brass);
+    }
+
     fn draw_clean_snapshot(
         &self,
         c: &mut dyn Canvas,
@@ -1022,8 +1028,8 @@ impl RotaryChart {
     ) {
         c.fill_rounded_rect(rect, theme.radius, theme.sheet);
         c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
-        c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), 11.5, theme.accent, Align::Left);
         if let Some(sel) = selection {
+            c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), TEXT_LARGE, theme.accent, Align::Left);
             self.draw_strip(c, rect, Fold::Open, theme, sel, frame, true);
             return;
         }
@@ -1032,13 +1038,13 @@ impl RotaryChart {
             (None, Some(_)) => String::from("pen up"),
             (None, None) => String::from("--"),
         };
-        c.text(FontRole::Mono, &readout, Vec2::new(rect.right() - 12.0, rect.y + 15.0), 9.5, theme.brass, Align::Right);
+        Self::draw_header(c, rect, &self.title, &readout, rect.right() - 12.0, theme);
         let p = platter(rect, Fold::Open);
         self.draw_disc(c, &p, frame, theme);
         self.draw_solenoid(c, &p, frame, theme, true);
         let mode = if frame.live { "" } else { "  playback" };
         let label = format!("{}{}", format_period(frame.period), mode);
-        c.text(FontRole::Mono, &label, Vec2::new(rect.x + 10.0, rect.bottom() - 7.0), 8.0, theme.ink_muted, Align::Left);
+        c.text(FontRole::Mono, &label, Vec2::new(rect.x + 10.0, rect.bottom() - 7.0), TEXT_SMALL, theme.ink_muted, Align::Left);
     }
 
     fn commit_save_prompt(&mut self) {
@@ -1093,7 +1099,7 @@ impl RotaryChart {
             FontRole::Ui,
             prompt.kind.heading(),
             Vec2::new(g.panel.x + 8.0, g.panel.y + 13.0),
-            10.5,
+            TEXT_NORMAL,
             theme.brass,
             Align::Left,
         );
@@ -1108,7 +1114,7 @@ impl RotaryChart {
             (g.clear.x - g.input.x - 8.0).max(4.0),
             g.input.h,
         );
-        let font_size = 9.5;
+        let font_size = TEXT_NORMAL;
         let prefix_end = prompt.byte_index(prompt.cursor);
         let caret_raw_x = c.measure_text(FontRole::Mono, &prompt.filename[..prefix_end], font_size).x;
         let scroll_x = (caret_raw_x - (text_area.w - 3.0).max(0.0)).max(0.0);
@@ -1156,7 +1162,7 @@ impl RotaryChart {
                 FontRole::Ui,
                 "Enter to save · Esc to cancel",
                 Vec2::new(g.panel.center().x, (g.input.bottom() + g.save_btn.y) * 0.5),
-                8.5,
+                TEXT_SMALL,
                 theme.ink_muted,
                 Align::Center,
             );
@@ -1164,11 +1170,11 @@ impl RotaryChart {
 
         // Save / Cancel buttons
         c.fill_rounded_rect(g.save_btn, 4.0, theme.accent);
-        c.text(FontRole::Ui, "Save", g.save_btn.center(), 10.5, theme.desk, Align::Center);
+        c.text(FontRole::Ui, "Save", g.save_btn.center(), TEXT_NORMAL, theme.desk, Align::Center);
 
         c.fill_rounded_rect(g.cancel_btn, 4.0, theme.spine);
         c.stroke_rounded_rect(g.cancel_btn, 4.0, 1.0, theme.rim);
-        c.text(FontRole::Ui, "Cancel", g.cancel_btn.center(), 10.5, theme.ink, Align::Center);
+        c.text(FontRole::Ui, "Cancel", g.cancel_btn.center(), TEXT_NORMAL, theme.ink, Align::Center);
         c.pop_clip();
     }
 
@@ -1178,7 +1184,7 @@ impl RotaryChart {
         c.fill_rounded_rect(r, 4.0, theme.pocket);
         c.stroke_rounded_rect(r, 4.0, 1.0, theme.brass);
         c.push_clip(r.inset(4.0, 0.0));
-        c.text(FontRole::Mono, msg, r.center(), 8.5, theme.ink, Align::Center);
+        c.text(FontRole::Mono, msg, r.center(), TEXT_SMALL, theme.ink, Align::Center);
         c.pop_clip();
     }
 
@@ -1427,7 +1433,7 @@ impl RotaryChart {
         let span = (t1 - t0).max(1e-9);
 
         let right_x = if for_export { rect.right() - 12.0 } else { rect.right() - 32.0 };
-        c.text(FontRole::Mono, &self.selection_label(sel, period), Vec2::new(right_x, rect.y + 15.0), 9.5, theme.brass, Align::Right);
+        c.text(FontRole::Mono, &self.selection_label(sel, period), Vec2::new(right_x, rect.y + 15.0), TEXT_SMALL, theme.brass, Align::Right);
 
         let open = matches!(fold, Fold::Open);
         let bottom_pad = if open { 18.0 } else { 8.0 };
@@ -1497,10 +1503,10 @@ impl RotaryChart {
             let y = rect.bottom() - 6.0;
             let left = format!("-{}", format_span(now - t0));
             let right = if t1 >= now - 1e-9 { String::from("now") } else { format!("-{}", format_span(now - t1)) };
-            c.text(FontRole::Mono, &left, Vec2::new(plot.x, y), 8.0, theme.ink_muted, Align::Left);
-            c.text(FontRole::Mono, &right, Vec2::new(plot.right(), y), 8.0, theme.ink_muted, Align::Right);
+            c.text(FontRole::Mono, &left, Vec2::new(plot.x, y), TEXT_SMALL, theme.ink_muted, Align::Left);
+            c.text(FontRole::Mono, &right, Vec2::new(plot.right(), y), TEXT_SMALL, theme.ink_muted, Align::Right);
             if !for_export {
-                c.text(FontRole::Mono, "click to flip back", Vec2::new(plot.x + plot.w * 0.5, y), 7.5, theme.ink_muted, Align::Center);
+                c.text(FontRole::Mono, "click to flip back", Vec2::new(plot.x + plot.w * 0.5, y), TEXT_SMALL, theme.ink_muted, Align::Center);
             }
         }
     }
@@ -1550,6 +1556,14 @@ impl RotaryChart {
 }
 
 impl Piece for RotaryChart {
+    fn wordiness(&self) -> f32 {
+        0.2 // mostly drawing sized to itself: only the title row grows with the reader's text
+    }
+
+    fn describe(&self) -> crate::describe::Description {
+        crate::describe::Description::new(crate::describe::Role::Chart, self.title().to_string())
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -1853,8 +1867,10 @@ impl Piece for RotaryChart {
                 c.push_clip(card);
                 c.fill_rounded_rect(rect, theme.radius, theme.sheet);
                 c.stroke_rounded_rect(rect, theme.radius, 1.2, theme.rim);
-                c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 12.0, rect.y + 15.0), 11.5, theme.accent, Align::Left);
                 if k > 0.5 {
+                    let room = Self::star_at(rect).x - 14.0 - (rect.x + 12.0);
+                    let title = fit_width(c, FontRole::Ui, &self.title, TEXT_LARGE, room);
+                    c.text(FontRole::Ui, &title, Vec2::new(rect.x + 12.0, rect.y + 15.0), TEXT_LARGE, theme.accent, Align::Left);
                     if let Some(sel) = self.selection {
                         self.draw_strip(c, rect, fold, theme, sel, &frame, false);
                     }
@@ -1876,7 +1892,7 @@ impl Piece for RotaryChart {
                         (None, None) => String::from("--"),
                     }
                 };
-                c.text(FontRole::Mono, &readout, Vec2::new(rect.right() - 32.0, rect.y + 15.0), 9.5, theme.brass, Align::Right);
+                Self::draw_header(c, rect, &self.title, &readout, rect.right() - 32.0, theme);
                 menu_star(c, Self::star_at(rect), theme.ink);
                 let p = platter(rect, fold);
                 self.draw_disc(c, &p, &frame, theme);
@@ -1885,7 +1901,7 @@ impl Piece for RotaryChart {
                 if matches!(fold, Fold::Open) && self.stamp.is_none() && self.save_prompt.is_none() {
                     let mode = if frame.live { "" } else { "  playback" };
                     let label = format!("{}{}", format_period(frame.period), mode);
-                    c.text(FontRole::Mono, &label, Vec2::new(rect.x + 10.0, rect.bottom() - 7.0), 8.0, theme.ink_muted, Align::Left);
+                    c.text(FontRole::Mono, &label, Vec2::new(rect.x + 10.0, rect.bottom() - 7.0), TEXT_SMALL, theme.ink_muted, Align::Left);
                 }
                 if let Some(prompt) = &self.save_prompt {
                     self.draw_save_prompt(c, rect, theme, prompt);
