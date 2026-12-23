@@ -10,7 +10,7 @@ use crate::motion::Spring;
 use crate::piece::{BoundPiece, Event, Fold, Key, Nudge, Piece, Theme, Touch, ValueKeys};
 use crate::text::{Align, FontRole};
 use crate::var::Var;
-use crate::text_size::{MONO_ADVANCE, TEXT_LARGE, TEXT_NORMAL, TEXT_SMALL};
+use crate::text_size::{MONO_ADVANCE, TEXT_LARGE, TEXT_NORMAL, TEXT_SMALL, UI_ADVANCE};
 
 /// Tactile bat-handle toggle switch bound to `Var<bool>`.
 pub struct ToggleSwitch {
@@ -75,9 +75,12 @@ impl Piece for ToggleSwitch {
     }
 
     fn size_hint(&self, fold: Fold) -> Vec2 {
+        // Wide enough for its own title (estimated from its length: no text engine here), so a long one ("Release
+        // build") isn't squeezed into an ellipsis whenever its row is short of room.
+        let titled = self.title.chars().count() as f32 * UI_ADVANCE * TEXT_LARGE + 20.0;
         match fold {
-            Fold::Open => Vec2::new(112.0, 74.0),
-            Fold::Compact => Vec2::new(76.0, 44.0),
+            Fold::Open => Vec2::new(titled.max(112.0), 74.0),
+            Fold::Compact => Vec2::new(titled.max(76.0), 44.0),
             Fold::Spine => Vec2::new(26.0, 26.0),
             Fold::Pip => Vec2::new(10.0, 10.0),
         }
@@ -139,7 +142,9 @@ impl Piece for ToggleSwitch {
                 c.stroke_rounded_rect(rect, theme.radius, 1.2, if on { active_col } else { theme.rim });
 
                 if rect.h >= 62.0 {
-                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.center().x, rect.y + 13.0), TEXT_LARGE, theme.ink_muted, Align::Center);
+                    // Squeezed narrower than its title (a crowded row at large text): end it with "…", don't clip it.
+                    let title = crate::text_size::fit_width(c, FontRole::Ui, &self.title, TEXT_LARGE, rect.w - 12.0);
+                    c.text(FontRole::Ui, &title, Vec2::new(rect.center().x, rect.y + 13.0), TEXT_LARGE, theme.ink_muted, Align::Center);
 
                     let slot_w = (rect.w * 0.50).clamp(34.0, 56.0);
                     let slot_h = 18.0;
@@ -157,6 +162,8 @@ impl Piece for ToggleSwitch {
                     c.stroke_line(slot.center(), Vec2::new(kx, ky), 4.0, theme.brass);
                     c.fill_circle(Vec2::new(kx, ky), knob_r, [0.92, 0.90, 0.85, 1.0]);
                     c.stroke_circle(Vec2::new(kx, ky), knob_r, 1.2, theme.brass);
+                    // The family's LED (as under the rocker): one bar under the slot, lighting as the knob slides.
+                    led_bar(c, Rect::new(slot.x + 2.0, slot.bottom() + 4.0, slot.w - 4.0, (slot_h * 0.12).max(2.0)), k);
 
                     let state_txt = if on { &self.on_label } else { &self.off_label };
                     c.text(
@@ -168,7 +175,8 @@ impl Piece for ToggleSwitch {
                         Align::Center,
                     );
                 } else {
-                    c.text(FontRole::Ui, &self.title, Vec2::new(rect.x + 10.0, rect.center().y), TEXT_LARGE, theme.ink, Align::Left);
+                    let title = crate::text_size::fit_width(c, FontRole::Ui, &self.title, TEXT_LARGE, rect.w - 58.0);
+                    c.text(FontRole::Ui, &title, Vec2::new(rect.x + 10.0, rect.center().y), TEXT_LARGE, theme.ink, Align::Left);
                     let sw = 32.0;
                     let sh = 14.0;
                     let slot = Rect::new(rect.right() - sw - 8.0, rect.center().y - sh * 0.5, sw, sh);
@@ -177,6 +185,9 @@ impl Piece for ToggleSwitch {
                     let kr = sh * 0.44;
                     let kx = slot.x + kr + 2.0 + k * (slot.w - kr * 2.0 - 4.0);
                     c.fill_circle(Vec2::new(kx, slot.center().y), kr, if on { active_col } else { theme.ink });
+                    if slot.bottom() + 5.0 <= rect.bottom() - 2.0 {
+                        led_bar(c, Rect::new(slot.x + 2.0, slot.bottom() + 3.0, slot.w - 4.0, 2.0), k);
+                    }
                 }
             }
         }
@@ -855,5 +866,25 @@ fn wants_keyboard(&self) -> bool {
         if matches!(fold, Fold::Open | Fold::Compact) {
             self.keys.draw(c, rect, theme);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::{Canvas, MeshCanvas};
+
+    #[test]
+    fn a_toggle_asks_for_room_for_its_own_title() {
+        let mut text = crate::text::TextEngine::new();
+        let mut c = MeshCanvas::with_text_scale(Vec2::new(400.0, 400.0), &mut text, 1.0);
+        for title in ["Release build", "Power", "Program arguments", "Fan"] {
+            let s = ToggleSwitch::new(title, true);
+            let need = c.measure_text(FontRole::Ui, title, TEXT_LARGE).x + 12.0;
+            for fold in [Fold::Open, Fold::Compact] {
+                assert!(s.size_hint(fold).x >= need, "{title} {fold:?}: asks {} for a {need} title", s.size_hint(fold).x);
+            }
+        }
+        assert_eq!(ToggleSwitch::new("Fan", true).size_hint(Fold::Open).x, 112.0, "short titles keep the old size");
     }
 }

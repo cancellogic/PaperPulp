@@ -70,7 +70,7 @@ fn arrow_head(c: &mut dyn Canvas, tip: Vec2, dir_angle: f32, size: f32, w: f32, 
     c.stroke_line(tip, tip.add(Vec2::new(a2.cos(), a2.sin()).scale(size)), w, col);
 }
 
-fn poly_path(pts: &[Vec2], closed: bool) -> Path {
+pub(crate) fn poly_path(pts: &[Vec2], closed: bool) -> Path {
     let mut b = Path::builder();
     if let Some((first, rest)) = pts.split_first() {
         b.begin(point(first.x, first.y));

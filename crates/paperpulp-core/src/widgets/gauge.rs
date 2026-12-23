@@ -246,6 +246,8 @@ enum RimMode {
 /// Driven by a `Var<f32>` in engineering units (PSI, °C, kRPM…). With `.with_interactive(true)` it also
 /// works as a direct-manipulation rotary control you can grab or scroll.
 pub struct DialGauge {
+    /// The letters shown when folded to a spine, chosen by the enclosing accordion to be unique among neighbours.
+    mark: String,
     title: String,
     unit: String,
     min_val: f32,
@@ -308,6 +310,7 @@ impl DialGauge {
     /// A plain 0..=100 % gauge with no bands. Add ranges, bands and extras with the builders.
     pub fn new(title: impl Into<String>, value: Var<f32>) -> Self {
         let mut g = Self {
+            mark: String::new(),
             title: title.into(),
             unit: String::from("%"),
             min_val: 0.0,
@@ -965,6 +968,12 @@ impl Piece for DialGauge {
         &self.title
     }
 
+    fn set_mark(&mut self, mark: &str) {
+        if self.mark != mark {
+            self.mark = mark.to_string();
+        }
+    }
+
     /// Round dials stack with other round dials in Stack layouts, instead of each claiming a whole column.
     fn is_stackable(&self) -> bool {
         true
@@ -1149,7 +1158,7 @@ impl Piece for DialGauge {
                     let fh = track.h * norm;
                     c.fill_rounded_rect(Rect::new(track.x, track.bottom() - fh, track.w, fh), 3.0, needle_col);
                 }
-                let first: String = self.title.chars().take(1).collect();
+                let first = crate::piece::spine_letters(&self.mark, &self.title);
                 c.text(FontRole::Mono, &first, Vec2::new(rect.center().x, rect.y + 9.0), TEXT_SMALL, theme.ink_muted, Align::Center);
             }
             Fold::Compact | Fold::Open => {

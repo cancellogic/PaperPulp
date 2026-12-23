@@ -25,6 +25,8 @@ use crate::text_size::{TEXT_LARGE, TEXT_SMALL};
 
 /// Linear bar meter / tank level / progress / VU gauge (horizontal or vertical).
 pub struct BarMeter {
+    /// The letters shown when folded to a spine, chosen by the enclosing accordion to be unique among neighbours.
+    mark: String,
     title: String,
     value: Var<f32>,
     min_val: f32,
@@ -46,6 +48,7 @@ impl BarMeter {
         let initial = value.get();
         let norm = (initial / 100.0).clamp(0.0, 1.0);
         Self {
+            mark: String::new(),
             title: title.into(),
             value,
             min_val: 0.0,
@@ -176,6 +179,12 @@ impl Piece for BarMeter {
         &self.title
     }
 
+    fn set_mark(&mut self, mark: &str) {
+        if self.mark != mark {
+            self.mark = mark.to_string();
+        }
+    }
+
     fn is_stackable(&self) -> bool {
         true
     }
@@ -253,7 +262,7 @@ impl Piece for BarMeter {
                     let fh = track.h * level;
                     c.fill_rounded_rect(Rect::new(track.x, track.bottom() - fh, track.w, fh), 2.5, cur_col);
                 }
-                let first: String = self.title.chars().take(1).collect();
+                let first = crate::piece::spine_letters(&self.mark, &self.title);
                 c.text(FontRole::Mono, &first, Vec2::new(rect.center().x, rect.y + 8.0), TEXT_SMALL, theme.ink_muted, Align::Center);
             }
             Fold::Compact | Fold::Open => {

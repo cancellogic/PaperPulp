@@ -95,7 +95,7 @@ Instead of burying help in an external PDF, attach a `Book` right on the desk (w
 
 ---
 
-## Try the 7 Examples
+## Try the 8 Examples
 
 ```sh
 git clone https://github.com/cancellogic/paperpulp
@@ -107,7 +107,8 @@ cargo run --release --example scrunch_bench      # press Help for a seven-lesson
 cargo run --release --example paper_bench        # a book and two notebooks: pages, not scrolling
 cargo run --release --example bookshelf          # disappointing fairy tales; click a spine to take one down
 cargo run --release --example plant_log          # a teleprinter any thread can writeln! to
-cargo run --release --example cargo_cult         # cargo with buttons: run the other demos without typing
+cargo run --release --example cargo_cult         # cargo with buttons: run the other demos without typing (help book at the printer's edge)
+cargo run --release --example glyph_keys         # a wordless keyboard of glyphs over a little pumpkin patch
 ```
 
 In `instrument_bench`, it's three minutes to noon and nothing happens until you flip the tempting **HI** switch. Messages from Engineering, Accounting, and the plant floor walk you through backing off, resetting a gauge, and acknowledging alarms. Resize the window at any point and watch the entire desk fold cleanly.
@@ -237,6 +238,32 @@ Also included: `RotaryChart` (clockwise paper disc + unrolled strip + `★ → S
 - **InTray:** `InTray::new("Paper").accept(&["pdf", "txt"])` accepts dragged files from the OS file manager without making users type paths. Wrong file kinds bounce off with a brief note.
 - **Clipboard:** Uses the system clipboard by default (`clipboard` feature); if unavailable, falls back safely to an exclusive owner-only (`0600`) temporary file and reports its path.
 
+### Glyph Keyboards
+`Keyboard` is a keyboard of glyphs, the wordless settings screen pumpkin patch and tinsel each grew, made general. You say what keys *mean*; it draws them:
+
+```rust
+let board = Keyboard::ansi("Patch keys")
+    .toggle('1', "Jack", jack_on)                  // on / off (lit while on)
+    .knob('W', "Shape", shape)                     // the W-S-X column is one setting:
+        .top("Tall", 1.5).bottom("Squat", 0.55)    //   W heads for Tall, X for Squat,
+        .home(0.85).glyph(pumpkin)                 //   S snaps home; each key draws the glyph at its value
+    .toggle('N', "Night", night).glyph(jack_o_lantern) // your own glyph; it may animate
+    .cycle('G', "Wind", wind, &[0.0, 0.25, 0.5, 0.75, 1.0]) // one key round a series (Shift + G steps back)
+    .pair('H', 'J', "Rain", rain).left("Dry", 0.0).right("Downpour", 10.0) // two neighbours, a bar along their feet
+    .cycle('M', "Moon", moon, &[0.0, 0.5, 1.0]).glyphs([new_moon, half_moon, full_moon]) // a look per step
+    .cap('T', "Faster", "faster")                  // a command for the app (KeyboardHandle::take)
+    .standard_exits()                              // Esc: put everything back; Delete: fresh; Enter: keep
+    .opens_with('`');
+desk.set_keyboard(board);                          // floats over the dimmed desk when opened
+```
+
+- **Show the ends.** A knob's top and bottom keys draw its glyph *at* their ends and its home key the live value, so what a key does is visible before it's pressed. Above each knob's column sits tinsel's meter: one tick per step, the default standing taller, only the current step lit. The ends are named in code, never implied by a range's order.
+- **Outlines are gauges.** A cycle key's outline glows clockwise from the top centre as far as the value's place in its series (half way: the right half); a lit toggle glows all the way round. A knob's three keys (and its meter, a tab on top) are joined by narrow necks, like two kissing rounded rectangles, as are a pair's two keys, whose neck sits on the floor so the bar's bead slides straight through; the whole figure's outline brightens when any of them is pressed.
+- **Keys by position** (`KeyPos`, US-layout names): `knob('Q', …)` is the column left of W on any layout. While a board is open (or engaged, as a piece on the desk) a real key presses its cap, and the character it would have typed is dropped.
+- **Glyphs:** any of PaperPulp's (`glyph::save`), or `fn(&mut dyn Canvas, &GlyphCtx, value) -> Option<f32>`, which returns how soon it wants another frame (`None` = still). Still keys cost nothing; Reduce motion freezes their clock.
+- **Wordless, never nameless:** hover a key (or press it) for its name in a small bubble; Read aloud speaks presses ("Leaves, More leaves: 9").
+- `Keyboard::ansi` draws every key (waiting ones answer with a dull pulse); `Keyboard::iso` is the European shape (L-shaped Enter, extra key by left Shift), bound by the same physical places; `Keyboard::grid(title, cols)` is a macro pad of just the bound keys. It replaces `KeyDeck`.
+
 ### Keyboard Navigation
 | Key | With the focus ring on a piece | Once a piece is engaged (Enter / click) |
 |---|---|---|
@@ -273,7 +300,9 @@ and the gauge's own **DIGITAL** petal is the way to bigger digits. Your own piec
 
 Pieces make room for bigger text rather than squeezing it: each says how much of it is words (`Piece::wordiness`, 1 by default; gauges and plots about 0.2, since only their title row needs to grow), the layout scales what it asks for accordingly, and when the window can't give that much, pieces fold (Open → Compact → spine) instead of shrinking their words. A piece alone on the desk never folds below its 1× size. Columns keep one width. A `RockerSwitch` widens to fit its marks (keep them to 1 to 5 characters; a debug build says so once if not), and headers with a readout stack "59" over "PSI" and then trim the title ("Chart…") before anything collides.
 
-`PAPERPULP_SNAPSHOT=shot.png` draws your app once into a PNG without opening a window (for README pictures);
+`PAPERPULP_FRAME_METER=1` (or `DesktopApp::with_frame_meter()`) draws the effort meter: a thin bar along the window's bottom edge, how much of each frame's time the work takes (layout, drawing, upload; not the waits for the display), green to amber to red at the budget, dim while the app rests. `Desk::frame_load()` gives the number, to show anywhere (on a key, as tinsel does on its space bar).
+
+`PAPERPULP_SNAPSHOT_KEYS="`qqn"` presses keys first (by where they sit on a US keyboard; a capital is Shift + that key) for pictures of keyboard-driven screens. `PAPERPULP_SNAPSHOT=shot.png` draws your app once into a PNG without opening a window (for README pictures);
 `PAPERPULP_TEXT_SCALE=2` with it shows how the layout holds up at another text size.
 
 ### Fonts, Fallback Scripts & Emoji
@@ -325,6 +354,12 @@ window behind the app. Put this line at the very top of your app's `main.rs` (ev
 ```
 
 Debug builds keep the console, so panics and log lines still show while you develop.
+
+**Resizing.** Whether a window's layout flows live while you drag its edge is a Windows setting, not the app's. With
+"Show window contents while dragging" on (Performance Options, part of "Adjust for best appearance"), PaperPulp
+re-lays out continuously, as on macOS and the Pi. With it off ("Adjust for best performance", which some remote
+access tools and updates also choose), Windows drags only an outline and the app lays out once, when you let go.
+To check it: Win+R, `SystemPropertiesPerformance`. (Checked on a real PC: fluid with it on.)
 
 ## License
 

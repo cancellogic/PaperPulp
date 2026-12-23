@@ -381,9 +381,22 @@ impl DesktopApp {
         1.0 / fps.max(1.0)
     }
 
+    /// Show the effort meter: a thin bar along the bottom edge, how much of each frame's time the drawing takes
+    /// (`Desk::show_frame_meter`). For finding slow pieces; `PAPERPULP_FRAME_METER=1` does the same without code.
+    pub fn with_frame_meter(mut self) -> Self {
+        self.desk.show_frame_meter(true);
+        self
+    }
+
     pub fn run(mut self) -> Result<(), winit::error::EventLoopError> {
         // `PAPERPULP_SNAPSHOT=out.png`: draw the app once, without a window, and stop (README pictures, checking a
-        // layout at another text size with `PAPERPULP_TEXT_SCALE=1.5`).
+        // layout at another text size with `PAPERPULP_TEXT_SCALE=1.5`, pressing keys first with
+        // `PAPERPULP_SNAPSHOT_KEYS="`qqn"`: each character is pressed where it sits on a US keyboard; a capital
+        // is Shift + that key).
+        // `PAPERPULP_FRAME_METER=1`: the effort meter along the window's bottom edge (any app, no code change).
+        if std::env::var("PAPERPULP_FRAME_METER").is_ok_and(|v| !v.is_empty() && v != "0") {
+            self.desk.show_frame_meter(true);
+        }
         if let Some(path) = std::env::var_os("PAPERPULP_SNAPSHOT") {
             self.snapshot(std::path::Path::new(&path));
             return Ok(());
@@ -411,8 +424,27 @@ impl DesktopApp {
             self.desk.theme.text_scale = scale.clamp(paperpulp_core::text_size::SCALE_MIN, paperpulp_core::text_size::SCALE_MAX);
         }
         let viewport = Vec2::new(self.initial_size.0 as f32, self.initial_size.1 as f32);
+        let keys: Vec<char> = std::env::var("PAPERPULP_SNAPSHOT_KEYS").unwrap_or_default().chars().collect();
+        let tick = |desk: &mut Desk, events: &[Event], hook: &mut Option<FrameHook>| {
+            if let Some(h) = hook {
+                h(desk, 1.0 / 60.0);
+            }
+            let start = Instant::now();
+            let _ = desk.frame(viewport, 1.0 / 60.0, events);
+            if desk.frame_meter_shown() {
+                desk.note_frame_work(start.elapsed().as_secs_f32(), 1.0 / 60.0); // CPU only here: no GPU, no upload
+            }
+        };
         for _ in 0..90 {
-            let _ = self.desk.frame(viewport, 1.0 / 60.0, &[]);
+            tick(&mut self.desk, &[], &mut self.hook);
+        }
+        for ch in keys {
+            // A capital is Shift + that key (a glyph keyboard's step backward).
+            let (pos, shift) = (paperpulp_core::piece::KeyPos::of(ch), ch.is_ascii_uppercase());
+            tick(&mut self.desk, &[Event::KeyAt { pos, shift }, Event::Key(Key::Char(ch))], &mut self.hook);
+            for _ in 0..20 {
+                tick(&mut self.desk, &[], &mut self.hook);
+            }
         }
         let list = self.desk.frame(viewport, 1.0 / 60.0, &[]);
         let fb = paperpulp_core::testkit::Framebuffer::rasterize(&list, viewport.x as u32 * 2, viewport.y as u32 * 2);
@@ -546,6 +578,15 @@ impl ApplicationHandler<HostEvent> for DesktopApp {
             WindowEvent::KeyboardInput { event: key_ev, .. }
                 if key_ev.state == ElementState::Pressed =>
             {
+                // Where the key sits, for glyph keyboards (never with a shortcut modifier held: those stay shortcuts).
+                let shortcut = self.modifiers.control_key() || self.modifiers.super_key() || self.modifiers.alt_key();
+                if !shortcut {
+                    if let winit::keyboard::PhysicalKey::Code(code) = key_ev.physical_key {
+                        if let Some(pos) = key_pos(code) {
+                            self.pending.push(Event::KeyAt { pos, shift: self.modifiers.shift_key() });
+                        }
+                    }
+                }
                 let mapped = match key_ev.logical_key {
                     WinitKey::Named(NamedKey::Enter) => Some(Key::Enter),
                     WinitKey::Named(NamedKey::Escape) => Some(Key::Escape),
@@ -625,6 +666,9 @@ impl ApplicationHandler<HostEvent> for DesktopApp {
                 if self.desk.screen_reader_active() {
                     Self::push_tree(&mut self.access, &mut self.desk, &self.title, &mut self.announce, scale as f64);
                 }
+                // The effort meter times the frame's own work: this part, and encoding + submit below; never the waits
+                // for a window texture or for the display (vsync would read as "always full").
+                let laid_out = now.elapsed();
 
                 let frame = match gpu.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f)
@@ -635,6 +679,7 @@ impl ApplicationHandler<HostEvent> for DesktopApp {
                     }
                     _ => return,
                 };
+                let encode_start = Instant::now();
                 let resolve_view = frame.texture.create_view(&Default::default());
                 let mut encoder = gpu.device.create_command_encoder(&Default::default());
                 {
@@ -675,6 +720,11 @@ impl ApplicationHandler<HostEvent> for DesktopApp {
                     );
                 }
                 gpu.queue.submit([encoder.finish()]);
+                if self.desk.frame_meter_shown() {
+                    let hz = gpu.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60.0, |mhz| mhz as f32 / 1000.0);
+                    let work = (laid_out + encode_start.elapsed()).as_secs_f32();
+                    self.desk.note_frame_work(work, 1.0 / hz.max(1.0));
+                }
                 gpu.queue.present(frame);
             }
             _ => {}
@@ -723,6 +773,47 @@ impl ApplicationHandler<HostEvent> for DesktopApp {
             event_loop.set_control_flow(ControlFlow::WaitUntil(until));
         }
     }
+}
+
+/// A physical key code as a `KeyPos` (US-layout names: the key where Q sits is `Char('q')` on any layout).
+fn key_pos(code: winit::keyboard::KeyCode) -> Option<paperpulp_core::piece::KeyPos> {
+    use paperpulp_core::piece::KeyPos;
+    use winit::keyboard::KeyCode as C;
+    let letters = [
+        (C::KeyA, 'a'), (C::KeyB, 'b'), (C::KeyC, 'c'), (C::KeyD, 'd'), (C::KeyE, 'e'), (C::KeyF, 'f'), (C::KeyG, 'g'),
+        (C::KeyH, 'h'), (C::KeyI, 'i'), (C::KeyJ, 'j'), (C::KeyK, 'k'), (C::KeyL, 'l'), (C::KeyM, 'm'), (C::KeyN, 'n'),
+        (C::KeyO, 'o'), (C::KeyP, 'p'), (C::KeyQ, 'q'), (C::KeyR, 'r'), (C::KeyS, 's'), (C::KeyT, 't'), (C::KeyU, 'u'),
+        (C::KeyV, 'v'), (C::KeyW, 'w'), (C::KeyX, 'x'), (C::KeyY, 'y'), (C::KeyZ, 'z'),
+        (C::Digit0, '0'), (C::Digit1, '1'), (C::Digit2, '2'), (C::Digit3, '3'), (C::Digit4, '4'), (C::Digit5, '5'),
+        (C::Digit6, '6'), (C::Digit7, '7'), (C::Digit8, '8'), (C::Digit9, '9'),
+        (C::Backquote, '`'), (C::Minus, '-'), (C::Equal, '='), (C::BracketLeft, '['), (C::BracketRight, ']'),
+        (C::Backslash, '\\'), (C::Semicolon, ';'), (C::Quote, '\''), (C::Comma, ','), (C::Period, '.'), (C::Slash, '/'),
+    ];
+    if let Some(&(_, ch)) = letters.iter().find(|(k, _)| *k == code) {
+        return Some(KeyPos::Char(ch));
+    }
+    Some(match code {
+        C::Escape => KeyPos::Escape,
+        C::Tab => KeyPos::Tab,
+        C::Enter | C::NumpadEnter => KeyPos::Enter,
+        C::Backspace => KeyPos::Backspace,
+        C::Delete => KeyPos::Delete,
+        C::IntlBackslash => KeyPos::IntlBackslash,
+        C::Space => KeyPos::Space,
+        C::F1 => KeyPos::F(1),
+        C::F2 => KeyPos::F(2),
+        C::F3 => KeyPos::F(3),
+        C::F4 => KeyPos::F(4),
+        C::F5 => KeyPos::F(5),
+        C::F6 => KeyPos::F(6),
+        C::F7 => KeyPos::F(7),
+        C::F8 => KeyPos::F(8),
+        C::F9 => KeyPos::F(9),
+        C::F10 => KeyPos::F(10),
+        C::F11 => KeyPos::F(11),
+        C::F12 => KeyPos::F(12),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

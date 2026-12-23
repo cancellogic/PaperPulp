@@ -224,6 +224,8 @@ impl AccordionLeaf {
 /// `Accordion` also implements `Piece`, so you can nest an `Accordion::vertical("Controls")`
 /// or `Accordion::horizontal("Row")` inside any `Desk` or `Pocket`.
 pub struct Accordion {
+    /// The letters shown when folded to a spine, chosen by the enclosing accordion to be unique among neighbours.
+    mark: String,
     pub title: String,
     pub style: LayoutStyle,
     /// `Some(true)` = force horizontal, `Some(false)` = force vertical, `None` = auto by aspect ratio.
@@ -253,6 +255,7 @@ impl Accordion {
             touch_clock: 1,
             last_hit: None,
             awake: true,
+            mark: String::new(),
         }
     }
 
@@ -267,6 +270,7 @@ impl Accordion {
             touch_clock: 1,
             last_hit: None,
             awake: true,
+            mark: String::new(),
         }
     }
 
@@ -281,6 +285,7 @@ impl Accordion {
             touch_clock: 1,
             last_hit: None,
             awake: true,
+            mark: String::new(),
         }
     }
 
@@ -426,6 +431,11 @@ impl Accordion {
     }
 
     fn notify_children(&mut self) {
+        let titles: Vec<&str> = self.leaves.iter().map(|l| l.piece.title()).collect();
+        let marks = crate::piece::marks_for(&titles);
+        for (leaf, mark) in self.leaves.iter_mut().zip(&marks) {
+            leaf.piece.set_mark(mark);
+        }
         for leaf in &mut self.leaves {
             let p = leaf.placement;
             leaf.piece.on_layout(p.rect, p.fold);
@@ -495,33 +505,34 @@ impl Accordion {
                     want_open[order[0]] = true;
                 }
 
-                let mut weights = Vec::with_capacity(m);
-                let mut total_weight = 0.0_f32;
+                // Each column claims as one: its widest piece's sizes, its strongest pull.
+                let room_wanted: Vec<bool> = (0..m).map(slot_wants_room).collect();
                 for (si, col) in slots.iter().enumerate() {
                     for &idx in col {
-                        self.leaves[idx]
-                            .openness
-                            .set_target(if want_open[si] { 1.0 } else { 0.0 });
+                        self.leaves[idx].openness.set_target(if want_open[si] { 1.0 } else { 0.0 });
                     }
-                    let k = col
-                        .iter()
-                        .map(|&i| self.leaves[i].openness.value.clamp(0.0, 1.0))
-                        .fold(0.0_f32, f32::max);
-                    let desired_open = col
-                        .iter()
-                        .map(|&i| hint_of(&*self.leaves[i].piece, Fold::Open).x)
-                        .fold(0.0_f32, f32::max);
-                    let share = col.iter().map(|&i| self.leaves[i].share).fold(0.1_f32, f32::max);
-                    let w = spine_w + (desired_open - spine_w).max(0.0) * k * slot_weight[si] * share;
-                    let w = if want_open[si] { w.max(spine_w + 16.0) } else { w };
-                    weights.push(w);
-                    total_weight += w;
                 }
-
-                let scale = if total_weight > 1e-4 { usable / total_weight } else { 0.0 };
+                let claims: Vec<Claim> = slots
+                    .iter()
+                    .enumerate()
+                    .map(|(si, col)| {
+                        let widest = |f: Fold| col.iter().map(|&i| hint_of(&*self.leaves[i].piece, f).x).fold(0.0_f32, f32::max);
+                        Claim {
+                            open: widest(Fold::Open),
+                            compact: widest(Fold::Compact),
+                            openness: col.iter().map(|&i| self.leaves[i].openness.value.clamp(0.0, 1.0)).fold(0.0_f32, f32::max),
+                            pull: slot_weight[si] * col.iter().map(|&i| self.leaves[i].share).fold(0.1_f32, f32::max),
+                            want_open: want_open[si],
+                            wants_room: room_wanted[si],
+                        }
+                    })
+                    .collect();
+                let packed = !want_open.iter().any(|&b| b);
+                let mut spans = split_room(&claims, usable, spine_w, packed);
+                let given = if packed { vec![false; m] } else { share_room(&mut spans, &claims, spine_w) };
                 let mut cursor_x = 0.0_f32;
                 for (si, col) in slots.iter().enumerate() {
-                    let col_w = (weights[si] * scale).max(0.0);
+                    let col_w = spans[si];
                     let col_rect = Rect::new(bounds.x + cursor_x, bounds.y, col_w, bounds.h);
                     cursor_x += col_w + gap;
 
@@ -529,12 +540,15 @@ impl Accordion {
                     if k == 1 {
                         let idx = col[0];
                         let leaf = &mut self.leaves[idx];
-                        let fold = Fold::from_rect(
+                        let mut fold = Fold::from_rect(
                             col_rect,
                             hint_of(&*leaf.piece, Fold::Open),
                             hint_of(&*leaf.piece, Fold::Compact),
                             hint_of(&*leaf.piece, Fold::Spine),
                         );
+                        if given[si] && matches!(fold, Fold::Spine | Fold::Pip) {
+                            fold = Fold::Compact;
+                        }
                         leaf.placement = Placement { rect: col_rect, fold };
                     } else {
                         let vgap = 7.0;
@@ -551,12 +565,15 @@ impl Accordion {
                             let r = Rect::new(col_rect.x, col_rect.y + cursor_y, col_rect.w, h);
                             cursor_y += h + vgap;
                             let leaf = &mut self.leaves[idx];
-                            let fold = Fold::from_rect(
+                            let mut fold = Fold::from_rect(
                                 r,
                                 hint_of(&*leaf.piece, Fold::Open),
                                 hint_of(&*leaf.piece, Fold::Compact),
                                 hint_of(&*leaf.piece, Fold::Spine),
                             );
+                            if given[si] && matches!(fold, Fold::Spine | Fold::Pip) {
+                                fold = Fold::Compact;
+                            }
                             leaf.placement = Placement { rect: r, fold };
                         }
                     }
@@ -646,47 +663,24 @@ impl Accordion {
             leaf.openness.set_target(if want_open[i] { 1.0 } else { 0.0 });
         }
 
-        let mut weights = Vec::with_capacity(n);
-        let mut total_weight = 0.0_f32;
-        for (i, leaf) in self.leaves.iter().enumerate() {
-            let k = leaf.openness.value.clamp(0.0, 1.0);
-            let hint_open = hint_of(&*leaf.piece, Fold::Open);
-            let desired_open = if horizontal { hint_open.x } else { hint_open.y };
-            let w = spine_main + (desired_open - spine_main).max(0.0) * k * leaf.weight() * leaf.share;
-            let w = if want_open[i] { w.max(spine_main + 12.0) } else { w };
-            weights.push(w);
-            total_weight += w;
-        }
-
-        // Every piece gets its spine width first; only what's left is shared among the opening ones, in proportion
-        // to what they'd like. (Scaling everything together squeezed closed pieces below spine width into dots.)
-        // Pieces promised room to open also get their compact size first (they reserved it above), so a piece is
-        // never handed a strip too small to open and drawn as an oversized spine.
-        let _ = total_weight;
-        let base: Vec<f32> = self
+        let claims: Vec<Claim> = self
             .leaves
             .iter()
             .enumerate()
             .map(|(i, leaf)| {
-                let hint = hint_of(&*leaf.piece, Fold::Compact);
-                let need = if horizontal { hint.x } else { hint.y };
-                let k = leaf.openness.value.clamp(0.0, 1.0);
-                spine_main + if want_open[i] { (need - spine_main).max(0.0) * k } else { 0.0 }
+                let along = |h: Vec2| if horizontal { h.x } else { h.y };
+                Claim {
+                    open: along(hint_of(&*leaf.piece, Fold::Open)),
+                    compact: along(hint_of(&*leaf.piece, Fold::Compact)),
+                    openness: leaf.openness.value.clamp(0.0, 1.0),
+                    pull: leaf.weight() * leaf.share,
+                    want_open: want_open[i],
+                    wants_room: leaf.piece.wants_room(),
+                }
             })
             .collect();
-        let base_sum: f32 = base.iter().sum();
-        let extras: Vec<f32> = weights.iter().zip(&base).map(|(w, b)| (w - b).max(0.0)).collect();
-        let extra_sum: f32 = extras.iter().sum();
-        let room = usable - base_sum;
-        // Normally room >= 0 (the reservation guaranteed it); if not, shrink the bases instead of overlapping.
-        let base_scale = if room < 0.0 && base_sum > 1e-4 { usable / base_sum } else { 1.0 };
-        let mut extra_scale = if extra_sum > 1e-4 { room.max(0.0) / extra_sum } else { 0.0 };
-        if packed {
-            extra_scale = extra_scale.min(1.0);
-        }
-        let mut spans: Vec<f32> =
-            (0..n).map(|i| (base[i] * base_scale + extras[i] * extra_scale).max(0.0)).collect();
-        let given = if packed { vec![false; n] } else { self.share_with_folded(&mut spans, &want_open, horizontal, spine_main) };
+        let mut spans = split_room(&claims, usable, spine_main, packed);
+        let given = if packed { vec![false; n] } else { share_room(&mut spans, &claims, spine_main) };
         let mut cursor = 0.0_f32;
         for (i, leaf) in self.leaves.iter_mut().enumerate() {
             let span = spans[i];
@@ -708,50 +702,6 @@ impl Accordion {
             leaf.placement = Placement { rect, fold };
         }
         self.notify_children();
-    }
-
-    // roadmap: neighbour space share and shaving. After the usual split, an open piece may have ballooned past any
-    // use (a switch 434 px tall) because its neighbour couldn't open: the neighbour's compact size doesn't fit
-    // across the strip, so it was left a spine. Empty card helps nobody. So, only when such a folded neighbour exists
-    // (it wants room, it isn't packed away for lack of length): shave every open piece down to 1.5× its open size
-    // along the strip, pool the surplus, and hand it to the folded ones in proportion to what they'd like, provided
-    // each gets at least two spines' worth (less isn't worth the flicker). Those are drawn Compact, cramped across
-    // the strip but readable along it. With no folded neighbour to give to, pieces keep filling the window as before.
-    // Returns which leaves were given room.
-    fn share_with_folded(&self, spans: &mut [f32], want_open: &[bool], horizontal: bool, spine_main: f32) -> Vec<bool> {
-        let n = spans.len();
-        let mut given = vec![false; n];
-        let along = |h: Vec2| if horizontal { h.x } else { h.y };
-        let takers: Vec<usize> = (0..n).filter(|&i| !want_open[i] && self.leaves[i].piece.wants_room()).collect();
-        if takers.is_empty() {
-            return given;
-        }
-        let mut surplus = 0.0_f32;
-        for i in (0..n).filter(|&i| want_open[i]) {
-            let cap = along(hint_of(&*self.leaves[i].piece, Fold::Open)) * 1.5;
-            if spans[i] > cap {
-                surplus += spans[i] - cap;
-                spans[i] = cap;
-            }
-        }
-        let wants: Vec<f32> = takers.iter().map(|&i| along(hint_of(&*self.leaves[i].piece, Fold::Open)).max(1.0)).collect();
-        let total: f32 = wants.iter().sum();
-        let worth = takers.iter().zip(&wants).all(|(_, w)| surplus * w / total >= spine_main * 2.0);
-        if !worth {
-            // Not enough to open anyone usefully: undo the shave (the spans were only lowered, so recompute is cheap
-            // for the caller; here we simply hand the surplus back in the same proportions it came from).
-            let open: Vec<usize> = (0..n).filter(|&i| want_open[i]).collect();
-            let caps: f32 = open.iter().map(|&i| spans[i]).sum();
-            for &i in &open {
-                spans[i] += if caps > 0.0 { surplus * spans[i] / caps } else { 0.0 };
-            }
-            return given;
-        }
-        for (&i, w) in takers.iter().zip(&wants) {
-            spans[i] += surplus * w / total;
-            given[i] = true;
-        }
-        given
     }
 
     pub fn wants_keyboard(&self) -> bool {
@@ -1006,6 +956,12 @@ impl Piece for Accordion {
         &self.title
     }
 
+    fn set_mark(&mut self, mark: &str) {
+        if self.mark != mark {
+            self.mark = mark.to_string();
+        }
+    }
+
     fn wants_keyboard(&self) -> bool {
         Accordion::wants_keyboard(self)
     }
@@ -1130,7 +1086,7 @@ impl Piece for Accordion {
             Fold::Spine => {
                 c.fill_rounded_rect(rect, 5.0, theme.spine);
                 c.stroke_rounded_rect(rect, 5.0, 1.0, theme.rim);
-                let first: String = self.title.chars().take(1).collect();
+                let first = crate::piece::spine_letters(&self.mark, &self.title);
                 c.text(FontRole::Mono, &first, rect.center(), TEXT_NORMAL, theme.brass, Align::Center);
             }
             Fold::Pip => {
@@ -1426,9 +1382,24 @@ pub struct Desk {
     screen_reader_lines: Vec<(String, bool)>,
     /// Key presses standing in for a screen reader's actions, handled at the start of the next frame.
     injected: Vec<Event>,
+    /// The glyph keyboard the app gave the desk (`set_keyboard`), floating over the dimmed desk while open.
+    keyboard: Option<KeyboardOverlay>,
+    /// A piece took the last `KeyAt`: drop the `Key` that came with it (it would type the same press twice).
+    swallow_key: bool,
+    /// The programmer's effort meter: shown?, smoothed load (frame work / frame budget), seconds since a sample.
+    meter_shown: bool,
+    meter_load: f32,
+    meter_since: f32,
     popup_rect: Rect,
     viewport: Vec2,
     focused: bool,
+}
+
+/// The desk's glyph keyboard and how far it is faded in.
+struct KeyboardOverlay {
+    board: crate::widgets::keyboard::Keyboard,
+    open: bool,
+    fade: crate::motion::Spring,
 }
 
 impl Default for Desk {
@@ -1460,11 +1431,120 @@ impl Desk {
             screen_reader: false,
             screen_reader_lines: Vec::new(),
             injected: Vec::new(),
+            keyboard: None,
+            swallow_key: false,
+            meter_shown: false,
+            meter_load: 0.0,
+            meter_since: 0.0,
             focus: None,
             clipboard: None,
             viewport: Vec2::new(800.0, 600.0),
             focused: true,
         }
+    }
+
+    /// Show (or hide) the effort meter: a thin bar along the window's bottom edge showing how much of each frame's time
+    /// the drawing work takes (green, then amber, then red at the budget), dim while the app rests. A diagnostic for
+    /// programmers: `PAPERPULP_FRAME_METER=1` turns it on for any desktop app without touching its code.
+    pub fn show_frame_meter(&mut self, on: bool) {
+        self.meter_shown = on;
+        crate::var::note_change();
+    }
+
+    /// Whether the effort meter is showing.
+    pub fn frame_meter_shown(&self) -> bool {
+        self.meter_shown
+    }
+
+    /// The last frames' work as a share of a frame's time, smoothed over about half a second: 0 idle, 1 = the whole
+    /// budget (more = frames are late). Measured by the host (`note_frame_work`); show it anywhere (a key, a gauge).
+    pub fn frame_load(&self) -> f32 {
+        self.meter_load
+    }
+
+    // roadmap: the host tells the desk what one frame cost: CPU seconds of work (layout, drawing, upload, submit; not
+    // the wait for the screen) and the budget (one refresh interval). The load eases toward work / budget with a
+    // half-second time constant measured in real time between samples, so a burst of frames and a lone frame after
+    // a rest weigh what they lasted.
+    /// Tell the desk one frame's work (seconds, not counting waits for the display) and its budget (seconds per frame).
+    pub fn note_frame_work(&mut self, seconds: f32, budget: f32) {
+        let sample = if budget > 0.0 { seconds / budget } else { 0.0 };
+        if !sample.is_finite() {
+            return;
+        }
+        let k = 1.0 - (-self.meter_since.max(1.0 / 240.0) / 0.5).exp();
+        self.meter_load += (sample - self.meter_load) * k;
+        self.meter_since = 0.0;
+    }
+
+    /// The meter: a faint track and a bar as long as the load (capped at the window), coloured by how close to the
+    /// budget it runs; dim when nothing is due (the app is resting, the bar shows the last work).
+    fn draw_frame_meter(canvas: &mut MeshCanvas, viewport: Vec2, load: f32, resting: bool) {
+        let a = if resting { 0.4 } else { 1.0 };
+        let h = 3.0;
+        let y = viewport.y - h;
+        canvas.fill_rect(Rect::new(0.0, viewport.y - 1.0, viewport.x, 1.0), [1.0, 1.0, 1.0, 0.12 * a]);
+        let load = load.max(0.0);
+        let (green, amber, red) = ([0.35, 0.85, 0.45], [0.98, 0.72, 0.20], [0.95, 0.30, 0.25]);
+        let mix = |p: [f32; 3], q: [f32; 3], t: f32| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t];
+        let col = if load < 0.5 { green } else if load < 0.85 { mix(green, amber, (load - 0.5) / 0.35) } else { mix(amber, red, ((load - 0.85) / 0.15).min(1.0)) };
+        canvas.fill_rect(Rect::new(0.0, y, viewport.x * load.min(1.0), h), [col[0], col[1], col[2], 0.9 * a]);
+    }
+
+    /// Give the desk a glyph keyboard to float over everything (dimmed) when opened: by its `opens_with` key, or
+    /// `open_keyboard`. While open it takes every press and the real keyboard; Escape (or the board's own exits)
+    /// closes it. One at a time: a second replaces the first.
+    pub fn set_keyboard(&mut self, board: crate::widgets::keyboard::Keyboard) {
+        self.keyboard = Some(KeyboardOverlay { board, open: false, fade: crate::motion::Spring::snappy(0.0) });
+    }
+
+    /// Open the keyboard (`set_keyboard`); its knobs and toggles are remembered, for Escape.
+    pub fn open_keyboard(&mut self) {
+        if let Some(k) = &mut self.keyboard {
+            if !k.open {
+                k.open = true;
+                k.board.on_open();
+                k.fade.set_target(1.0);
+            }
+        }
+    }
+
+    /// Close the keyboard, keeping its settings as they are.
+    pub fn close_keyboard(&mut self) {
+        if let Some(k) = &mut self.keyboard {
+            k.open = false;
+            k.fade.set_target(0.0);
+        }
+    }
+
+    /// Whether the keyboard overlay is open.
+    pub fn keyboard_open(&self) -> bool {
+        self.keyboard.as_ref().is_some_and(|k| k.open)
+    }
+
+    /// Where a real key sits: the open keyboard takes it, or its opener opens it, or an engaged piece takes it.
+    /// Returns whether it was taken (then the `Key` that follows is dropped).
+    fn key_at(&mut self, ev: &Event, viewport: Vec2) -> bool {
+        let Event::KeyAt { pos, .. } = *ev else { return false };
+        if let Some(k) = &mut self.keyboard {
+            if k.open {
+                let area = k.board.overlay_rect(viewport);
+                let _ = k.board.board_input(ev, area);
+                if k.board.take_close() {
+                    self.close_keyboard();
+                }
+                return true;
+            }
+            let free = !self.radial.is_open() && self.popups.is_empty() && !self.main.wants_keyboard();
+            if free && k.board.opener() == Some(pos) {
+                self.open_keyboard();
+                return true;
+            }
+        }
+        if self.main.wants_keyboard() && self.main.input(ev).consumed {
+            return true;
+        }
+        self.pockets.iter_mut().any(|p| p.open && p.contents.wants_keyboard() && p.contents.input(ev).consumed)
     }
 
     /// Choose an automatic layout strategy (`LayoutStyle::Shelf`, `LayoutStyle::Stack`, or `LayoutStyle::Bookends`).
@@ -2309,6 +2389,15 @@ impl Desk {
         self.layout_bubbles(viewport, 0.0);
         let injected = std::mem::take(&mut self.injected);
         for ev in injected.iter().chain(events.iter()) {
+            // A real key's position first: the keyboard overlay or an engaged piece may take the press whole.
+            if matches!(ev, Event::KeyAt { .. }) {
+                self.swallow_key = self.key_at(ev, viewport);
+                continue;
+            }
+            if matches!(ev, Event::Key(_)) && std::mem::take(&mut self.swallow_key) {
+                continue;
+            }
+            self.swallow_key = false;
             match *ev {
                 Event::Key(Key::ZoomIn) => {
                     self.zoom_text(0.15);
@@ -2351,6 +2440,20 @@ impl Desk {
                     continue;
                 }
                 _ => {}
+            }
+            // The keyboard overlay is modal: it has every press, move and key while it's open.
+            if let Some(k) = self.keyboard.as_mut().filter(|k| k.open) {
+                let area = k.board.overlay_rect(viewport);
+                if let Event::Key(Key::Escape) = ev {
+                    // No position came with this Escape (a screen reader, a test): still a way out.
+                    let _ = k.board.board_input(&Event::KeyAt { pos: crate::piece::KeyPos::Escape, shift: false }, area);
+                } else {
+                    let _ = k.board.board_input(ev, area);
+                }
+                if k.board.take_close() {
+                    self.close_keyboard();
+                }
+                continue;
             }
             if self.radial.is_open() && self.radial.input(ev, viewport).consumed {
                 continue;
@@ -2477,7 +2580,14 @@ impl Desk {
         }
         self.main.step(dt);
         self.radial.step(dt);
+        self.meter_since += dt;
         self.dialogue_sheet.step(dt);
+        if let Some(k) = &mut self.keyboard {
+            k.fade.step(dt);
+            if k.open || k.fade.value > 0.002 {
+                k.board.board_step(dt);
+            }
+        }
         self.layout(viewport);
         self.layout_bubbles(viewport, dt);
         self.radial.set_text_scale(self.theme.text_scale);
@@ -2485,6 +2595,8 @@ impl Desk {
 
         // Where the focus ring goes, worked out before the canvas borrows the text engine.
         let ring = self.focus_rect();
+        // The effort meter's reading, taken before the canvas borrows the desk's text engine.
+        let meter = self.meter_shown.then(|| (self.meter_load, self.next_frame_in() > 0.5));
         let mut canvas =
             MeshCanvas::with_text_scale(viewport, &mut self.text, self.theme.text_scale);
         canvas.fill_rect(Rect::from_size(viewport.x, viewport.y), self.theme.desk);
@@ -2509,7 +2621,18 @@ impl Desk {
             c_focus_ring(&mut canvas, r, if bubble { 9.0 } else { self.theme.radius }, self.theme.accent);
         }
         self.dialogue_sheet.draw(&mut canvas, viewport, &self.theme, &self.bubbles.voice.log());
+        if let Some(k) = &self.keyboard {
+            let a = k.fade.value.clamp(0.0, 1.0);
+            if a > 0.002 {
+                // The desk dims behind the board, as behind a star menu.
+                canvas.fill_rect(Rect::from_size(viewport.x, viewport.y), [0.02, 0.03, 0.05, 0.62 * a]);
+                k.board.draw_board(&mut canvas, k.board.overlay_rect(viewport), &self.theme, a);
+            }
+        }
         self.radial.draw(&mut canvas, viewport, &self.theme);
+        if let Some((load, resting)) = meter {
+            Self::draw_frame_meter(&mut canvas, viewport, load, resting);
+        }
         // Everything that changed before this point is on screen now.
         let list = canvas.finish();
         self.seen_changes = crate::var::changes();
@@ -2547,6 +2670,13 @@ impl Desk {
         }
         if self.popups.iter().any(|p| !p.dismissed && !p.slide.is_settled()) {
             wait = 0.0;
+        }
+        if let Some(k) = &self.keyboard {
+            if !k.fade.is_settled() {
+                wait = 0.0;
+            } else if k.open {
+                wait = wait.min(k.board.board_frame_in());
+            }
         }
         wait.min(self.radial.next_frame_in())
             .min(self.bubbles.next_frame_in())
@@ -2624,6 +2754,92 @@ impl FocusAt {
 /// The keyboard focus ring around a piece.
 fn c_focus_ring(c: &mut dyn Canvas, r: Rect, radius: f32, accent: [f32; 4]) {
     c.stroke_rounded_rect(r.inset(-2.5, -2.5), radius + 2.5, 2.0, accent);
+}
+
+/// One piece's (or one column's) claim on a strip, measured along the strip.
+#[derive(Copy, Clone, Debug)]
+struct Claim {
+    /// The length it would like, open.
+    open: f32,
+    /// The length it needs to open at all.
+    compact: f32,
+    /// How far it has opened (animated, 0..1).
+    openness: f32,
+    /// Its pull on spare room: weight (alarms ask for more) × the app's share.
+    pull: f32,
+    /// Promised room to open this layout.
+    want_open: bool,
+    /// Would use more room if given it (a fixed-size piece wouldn't).
+    wants_room: bool,
+}
+
+// roadmap: splitting a strip. Every claim gets its spine first; a claim promised room to open also gets its compact
+// length (scaled by how far it has opened, so opening animates), its *base*. What's left is shared among claims in
+// proportion to how much more than base they'd like (open length × openness × pull). If the bases alone overflow,
+// they shrink together instead of overlapping; if nothing can open (`packed`), nobody grows past what they'd like
+// and the spines pack from the start like books. Scaling everything together instead, as the column path once did,
+// squeezed closed pieces below spine width into dots.
+fn split_room(claims: &[Claim], usable: f32, spine: f32, packed: bool) -> Vec<f32> {
+    let base: Vec<f32> = claims
+        .iter()
+        .map(|c| spine + if c.want_open { (c.compact - spine).max(0.0) * c.openness } else { 0.0 })
+        .collect();
+    let wish: Vec<f32> = claims
+        .iter()
+        .map(|c| {
+            let w = spine + (c.open - spine).max(0.0) * c.openness * c.pull;
+            if c.want_open { w.max(spine + 12.0) } else { w }
+        })
+        .collect();
+    let base_sum: f32 = base.iter().sum();
+    let extras: Vec<f32> = wish.iter().zip(&base).map(|(w, b)| (w - b).max(0.0)).collect();
+    let extra_sum: f32 = extras.iter().sum();
+    let room = usable - base_sum;
+    let base_scale = if room < 0.0 && base_sum > 1e-4 { usable / base_sum } else { 1.0 };
+    let mut extra_scale = if extra_sum > 1e-4 { room.max(0.0) / extra_sum } else { 0.0 };
+    if packed {
+        extra_scale = extra_scale.min(1.0);
+    }
+    base.iter().zip(&extras).map(|(b, e)| (b * base_scale + e * extra_scale).max(0.0)).collect()
+}
+
+// roadmap: neighbour space share and shaving. After the split, an open claim may have ballooned past any use (a
+// switch 434 px tall) because its neighbour couldn't open: the neighbour's compact size doesn't fit, so it was left a
+// spine. Empty card helps nobody. So, only when such a folded neighbour exists (it wants room): shave every open
+// claim down to 1.5× its open length, pool the surplus, and hand it to the folded ones in proportion to what they'd
+// like, provided each gets at least two spines' worth (less isn't worth the flicker); otherwise hand the surplus
+// back where it came from. Recipients are drawn Compact, cramped. Returns which claims were given room.
+fn share_room(spans: &mut [f32], claims: &[Claim], spine: f32) -> Vec<bool> {
+    let n = spans.len();
+    let mut given = vec![false; n];
+    let takers: Vec<usize> = (0..n).filter(|&i| !claims[i].want_open && claims[i].wants_room).collect();
+    if takers.is_empty() {
+        return given;
+    }
+    let mut surplus = 0.0_f32;
+    for i in (0..n).filter(|&i| claims[i].want_open) {
+        let cap = claims[i].open * 1.5;
+        if spans[i] > cap {
+            surplus += spans[i] - cap;
+            spans[i] = cap;
+        }
+    }
+    let wants: Vec<f32> = takers.iter().map(|&i| claims[i].open.max(1.0)).collect();
+    let total: f32 = wants.iter().sum();
+    let worth = wants.iter().all(|w| surplus * w / total >= spine * 2.0);
+    if !worth {
+        let open: Vec<usize> = (0..n).filter(|&i| claims[i].want_open).collect();
+        let caps: f32 = open.iter().map(|&i| spans[i]).sum();
+        for &i in &open {
+            spans[i] += if caps > 0.0 { surplus * spans[i] / caps } else { 0.0 };
+        }
+        return given;
+    }
+    for (&i, w) in takers.iter().zip(&wants) {
+        spans[i] += surplus * w / total;
+        given[i] = true;
+    }
+    given
 }
 
 #[cfg(test)]
@@ -3327,6 +3543,29 @@ mod reader_size_tests {
     }
 
     #[test]
+    fn columns_split_room_like_rows_and_never_squeeze_a_folded_column_to_a_dot() {
+        for w in [520.0, 600.0, 700.0, 800.0] {
+            let mut desk = Desk::new().with_layout(LayoutStyle::Stack);
+            desk.add(crate::widgets::controls::ToggleSwitch::new("Pump", true));
+            desk.add(crate::widgets::controls::ToggleSwitch::new("Fan", false));
+            desk.add(crate::widgets::teleprinter::Teleprinter::new("Plant Log"));
+            desk.add(crate::widgets::teleprinter::Teleprinter::new("Second Log"));
+            let vp = Vec2::new(w, 300.0);
+            for _ in 0..60 {
+                let _ = desk.frame(vp, 0.016, &[]);
+            }
+            let p = desk.main.placements();
+            assert_eq!(p[0].rect.x, p[1].rect.x, "{w}: the two switches share a column");
+            for q in &p {
+                assert!(q.rect.w >= 37.5, "{w}: every column keeps at least a spine's width: {:?}", q);
+                assert_ne!(q.fold, Fold::Pip, "{w}: nothing is squeezed to a dot: {:?}", q);
+            }
+            let right = p.iter().map(|q| q.rect.right()).fold(0.0_f32, f32::max);
+            assert!(right > w - 30.0, "{w}: the room is still all used ({right})");
+        }
+    }
+
+    #[test]
     fn a_lone_piece_never_folds_below_its_plain_size() {
         let mut desk = Desk::new();
         desk.theme.text_scale = 2.5;
@@ -3338,5 +3577,104 @@ mod reader_size_tests {
         let p = desk.main.placements()[0];
         assert_eq!(p.fold, Fold::Compact, "alone in a small window at 2.5×: crowded, but not hidden");
         assert!(p.rect.w > 400.0);
+    }
+}
+
+#[cfg(test)]
+mod keyboard_overlay_tests {
+    use super::*;
+    use crate::piece::KeyPos;
+    use crate::widgets::keyboard::{Keyboard, KeyboardMsg};
+
+    fn press(desk: &mut Desk, pos: KeyPos, key: Key) {
+        let vp = Vec2::new(1000.0, 600.0);
+        let _ = desk.frame(vp, 0.016, &[Event::KeyAt { pos, shift: false }, Event::Key(key)]);
+        for _ in 0..10 {
+            let _ = desk.frame(vp, 0.016, &[]);
+        }
+    }
+
+    #[test]
+    fn the_opener_opens_it_and_a_press_never_types_twice() {
+        let mut desk = Desk::new();
+        let note = crate::widgets::text_input::TextInput::live("Note", "type here");
+        let typed = note.var();
+        let field = desk.add(note);
+        let leaves = crate::var::Var::new(5.0_f32);
+        let board = Keyboard::ansi("Patch")
+            .knob('Q', "Leaves", leaves.clone())
+            .top("More", 12.0)
+            .bottom("Fewer", 2.0)
+            .standard_exits()
+            .opens_with('`');
+        let out = board.handle();
+        desk.set_keyboard(board);
+        // The opener, with nothing being typed into: opens the board.
+        press(&mut desk, KeyPos::of('`'), Key::Char('`'));
+        assert!(desk.keyboard_open());
+        press(&mut desk, KeyPos::Escape, Key::Escape);
+        assert!(!desk.keyboard_open());
+        assert_eq!(out.take(), Some(KeyboardMsg::Discarded));
+        // Now someone is typing in the note (engaged): the opener is just a character there.
+        let vp = Vec2::new(1000.0, 600.0);
+        let r = desk.main.placements()[field].rect;
+        let _ = desk.frame(vp, 0.016, &[Event::PointerDown(r.center()), Event::PointerUp(r.center())]);
+        assert!(desk.main.wants_keyboard(), "the note is being typed into");
+        press(&mut desk, KeyPos::of('`'), Key::Char('`'));
+        assert!(!desk.keyboard_open());
+        assert_eq!(typed.get(), "`");
+        // Opened by the app instead: the board takes Q whole, and the note gets nothing.
+        desk.open_keyboard();
+        press(&mut desk, KeyPos::of('q'), Key::Char('q'));
+        assert_eq!(leaves.get(), 6.0);
+        assert_eq!(typed.get(), "`", "Q pressed the cap, and typed nothing");
+        press(&mut desk, KeyPos::Escape, Key::Escape);
+        assert!(!desk.keyboard_open());
+        assert_eq!(leaves.get(), 5.0, "Escape put it back");
+        press(&mut desk, KeyPos::of('q'), Key::Char('q'));
+        assert_eq!((leaves.get(), typed.get().as_str()), (5.0, "`q"), "closed: Q types again");
+    }
+
+    #[test]
+    fn an_engaged_keyboard_piece_takes_its_keys_and_lets_go_on_escape() {
+        let mut desk = Desk::new();
+        let on = crate::var::Var::new(false);
+        let pad = desk.add(Keyboard::grid("Pad", 3).toggle('1', "Lamp", on.clone()));
+        let vp = Vec2::new(800.0, 500.0);
+        for _ in 0..10 {
+            let _ = desk.frame(vp, 0.016, &[]);
+        }
+        let r = desk.main.placements()[pad].rect;
+        let corner = Vec2::new(r.x + 3.0, r.y + 3.0);
+        let _ = desk.frame(vp, 0.016, &[Event::PointerDown(corner), Event::PointerUp(corner)]);
+        press(&mut desk, KeyPos::of('1'), Key::Char('1'));
+        assert!(on.get(), "engaged: the real 1 key pressed its cap");
+        press(&mut desk, KeyPos::Escape, Key::Escape);
+        press(&mut desk, KeyPos::of('1'), Key::Char('1'));
+        assert!(on.get(), "let go: 1 no longer reaches the pad");
+    }
+}
+
+#[cfg(test)]
+mod frame_meter_tests {
+    use super::*;
+
+    #[test]
+    fn the_load_eases_toward_work_over_budget() {
+        let mut desk = Desk::new();
+        assert_eq!(desk.frame_load(), 0.0);
+        for _ in 0..120 {
+            desk.meter_since += 1.0 / 60.0;
+            desk.note_frame_work(0.008, 1.0 / 60.0); // 8 ms of a 16.7 ms frame
+        }
+        assert!((desk.frame_load() - 0.48).abs() < 0.02, "{}", desk.frame_load());
+        desk.meter_since += 3.0; // a long rest, then one quick frame: it counts for what it lasted
+        desk.note_frame_work(0.0, 1.0 / 60.0);
+        assert!(desk.frame_load() < 0.01);
+        desk.note_frame_work(f32::NAN, 1.0 / 60.0);
+        assert!(desk.frame_load().is_finite(), "nonsense from a host is ignored");
+        desk.show_frame_meter(true);
+        let _ = desk.frame(Vec2::new(400.0, 300.0), 0.016, &[]);
+        assert!(desk.frame_meter_shown());
     }
 }

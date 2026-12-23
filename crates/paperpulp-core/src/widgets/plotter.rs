@@ -162,6 +162,8 @@ impl ScopeVar {
 /// 2D XY graph-paper plotter with optional fixed bounds, hover crosshair readout,
 /// and a built-in star menu for Hold/Live and Save → Values (`.csv`) / Plot (`.png`).
 pub struct XyPlotter {
+    /// The letters shown when folded to a spine, chosen by the enclosing accordion to be unique among neighbours.
+    mark: String,
     title: String,
     data: PlotVar,
     x_bounds: Option<(f32, f32)>,
@@ -181,6 +183,7 @@ pub struct XyPlotter {
 impl XyPlotter {
     pub fn new(title: impl Into<String>, data: PlotVar) -> Self {
         Self {
+            mark: String::new(),
             title: title.into(),
             data,
             x_bounds: None,
@@ -440,6 +443,12 @@ impl Piece for XyPlotter {
         &self.title
     }
 
+    fn set_mark(&mut self, mark: &str) {
+        if self.mark != mark {
+            self.mark = mark.to_string();
+        }
+    }
+
     fn size_hint(&self, fold: Fold) -> Vec2 {
         match fold {
             Fold::Open => Vec2::new(220.0, 180.0),
@@ -563,7 +572,7 @@ impl Piece for XyPlotter {
                     let mapped: Vec<Vec2> = pts.iter().map(|&(x, y)| Self::map_pt(x, y, xb, yb, plot)).collect();
                     c.stroke_polyline(&mapped, 1.4, accent);
                 }
-                let first: String = self.title.chars().take(1).collect();
+                let first = crate::piece::spine_letters(&self.mark, &self.title);
                 c.text(FontRole::Mono, &first, Vec2::new(rect.center().x, rect.y + 8.0), TEXT_SMALL, theme.ink_muted, Align::Center);
             }
             Fold::Compact | Fold::Open => {

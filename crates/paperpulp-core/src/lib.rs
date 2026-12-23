@@ -40,7 +40,7 @@ pub use geom::{nearest, Rect, Vec2};
 pub use glyph::{GlyphCtx, GlyphFn};
 pub use motion::{Detent, Impulse, Spring};
 pub use oklch::Lch;
-pub use piece::{BoundPiece, Event, Fold, Key, Piece, PulpHost, Theme, Touch};
+pub use piece::{BoundPiece, Event, Fold, Key, KeyPos, Piece, PulpHost, Theme, Touch};
 pub use pages::{Binding, ReadingDirection};
 pub use plaid::{Plaid, Sett};
 pub use radial::{RadialAction, RadialNode, RadialRequest, RadialTrigger, RadialVar, RadialWheel};
@@ -48,8 +48,8 @@ pub use var::{ListVar, PulseVar, TextVar, Var};
 pub use seeds::{ParamSpec, Scale, Store, Val, VarSeeds};
 pub use text::{Align, FontRole, TextEngine};
 pub use widgets::{
-    tether, Book, Shelf, Button, ChartVar, InTray, ColorWheel, CycleButton, Dial, DialGauge, GaugeState, GaugeWatch, Livery, TrendPer, InputMode, KeyCap,
-    InkLife, KeyDeck, Label, LedColor, LedLight, LightnessLanes, Loupe, Orientation, Oscilloscope,
+    tether, Book, Shelf, Button, ChartVar, InTray, ColorWheel, CycleButton, Dial, DialGauge, GaugeState, GaugeWatch, Livery, TrendPer, InputMode,
+    InkLife, Keyboard, KeyboardHandle, KeyboardLayout, KeyboardMsg, Label, LedColor, LedLight, LightnessLanes, Loupe, Orientation, Oscilloscope,
     Notebook, PlaidLoom, PrinterHandle, Teleprinter, PlotVar, PolygonGlyph, Popup, PopupHandle, RockerSwitch, RotaryChart, ScopeVar, ScrubNumber,
     BarMeter, CabinProgress, DigitalReadout, DisplayStyle, ProgressForm, GuardSwitch, LockoutSwitch, Slider, SparkVar, Sparkline, WaferSwitch, TShirtPalette, TextInput, ToggleSwitch, WatchFace, WhatButton, XyPlotter,
 };
@@ -75,16 +75,13 @@ mod tests {
         desk.add(Slider::new("Glow", 0.62));
         desk.add(ColorWheel::new("Tint", [0.82, 0.36, 0.14]));
         desk.add(LightnessLanes::new("Shade", &[[0.82, 0.36, 0.14], [0.20, 0.58, 0.72]]));
-        desk.add(KeyDeck::new(
-            "Deck",
-            2,
-            vec![
-                KeyCap::toggle("grid", "G", Some('g'), true),
-                KeyCap::toggle("snap", "S", Some('s'), false),
-                KeyCap::action("save", "W", Some('w')),
-                KeyCap::action("rand", "R", Some('r')),
-            ],
-        ));
+        desk.add(
+            Keyboard::grid("Deck", 2)
+                .toggle('G', "Grid", Var::new(true))
+                .toggle('S', "Snap", Var::new(false))
+                .cap('W', "Save", "save")
+                .cap('R', "Random", "rand"),
+        );
         desk.add(Button::new("Reset"));
 
         let mut pocket = Pocket::new("Tools", Edge::Right, 180.0);
@@ -102,19 +99,18 @@ mod tests {
     }
 
     #[test]
-    fn keydeck_responds_same_frame_to_keyboard_and_pointer() {
-        let mut deck = KeyDeck::new(
-            "Keys",
-            2,
-            vec![
-                KeyCap::toggle("a", "A", Some('a'), false),
-                KeyCap::action("b", "B", Some('b')),
-            ],
-        );
+    fn a_keyboard_responds_same_frame_to_its_keys_and_the_pointer_once_engaged() {
+        let on = Var::new(false);
+        let mut pad = Keyboard::grid("Keys", 2).toggle('A', "A light", on.clone()).cap('B', "Bee", "b");
+        let out = pad.handle();
         let rect = Rect::new(0.0, 0.0, 200.0, 120.0);
-        let t = deck.input(&Event::Key(Key::Char('a')), rect, Fold::Open);
-        assert!(t.changed && deck.caps[0].lit && deck.caps[0].flash.level > 0.9);
-        assert_eq!(deck.take_pressed(), Some(0));
+        let ignored = pad.input(&Event::KeyAt { pos: KeyPos::of('a'), shift: false }, rect, Fold::Open);
+        assert!(!ignored.consumed && !on.get(), "not engaged: real keys aren't the board's");
+        let _ = pad.input(&Event::PointerDown(Vec2::new(5.0, 5.0)), rect, Fold::Open); // engages (misses the caps)
+        let t = pad.input(&Event::KeyAt { pos: KeyPos::of('a'), shift: false }, rect, Fold::Open);
+        assert!(t.changed && on.get());
+        let _ = pad.input(&Event::KeyAt { pos: KeyPos::of('b'), shift: false }, rect, Fold::Open);
+        assert_eq!(out.take(), Some(KeyboardMsg::Command("b".into())));
     }
 
     #[test]

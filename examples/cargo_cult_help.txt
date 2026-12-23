@@ -1,0 +1,103 @@
+Cargo Cult: a field guide
+
+Cargo is Rust's build tool. This panel runs it for you: each button is one cargo command, and everything cargo says lands on the printer's paper.
+
+The command it ran is printed first, after a $, so you can always see (and copy) exactly what happened. Nothing is hidden behind the buttons.
+
+Turn the page for each button, then for when things go wrong.
+---
+Project
+
+Cargo works on one project: a folder with a Cargo.toml in it.
+
+The panel starts with the folder it was opened in. To work on another project, drop its folder (or its Cargo.toml) onto the Project tray.
+
+The run targets reload whenever the project changes.
+---
+Check
+
+Asks the compiler "would this build?" without building anything you could run.
+
+It's the fastest way to find mistakes, so press it often while you write. When Check is clean, Build almost always is too.
+---
+Build
+
+Compiles the project into a program.
+
+Debug builds land in target/debug, release builds in target/release, inside the project folder.
+
+The first build is slow: every library the project uses is compiled once. After that, only what changed is rebuilt.
+---
+Test
+
+Builds and runs the project's tests, and reports which pass and which fail.
+
+Words in Program arguments go to the test runner, not to cargo:
+
+  a name    runs only tests whose names contain it
+  --nocapture    shows what tests print, even when they pass
+  --test-threads=1    runs tests one at a time
+---
+Clippy
+
+A stricter reader than the compiler. It points out code that works but could be clearer, faster or safer, and usually says how to fix it.
+
+Most of its advice comes as warnings, and the code still builds. A few checks for code that is almost certainly wrong come as errors. Take what helps.
+---
+Doc
+
+Builds the project's documentation as web pages, written from the /// comments in its code.
+
+They land in target/doc. Open the index.html inside your crate's folder there in a browser.
+---
+Run and Run target
+
+Run builds the program and starts it.
+
+Run target picks what to start: the project's examples by name, and its programs marked (bin). Click it to step through them.
+
+Words in Program arguments go to the program itself (cargo puts them after --).
+
+Stop ends whatever is running. The Stop button turns red while there's something to stop.
+---
+Release build
+
+On: cargo optimises (passes --release). Programs run much faster but take longer to build.
+
+Off: a debug build. Quicker to build, slower to run, and it checks more as it goes: arithmetic overflow stops the program instead of quietly wrapping round.
+
+The switch applies to every button, not just Run. Debug and release builds are kept apart, so switching back and forth doesn't throw work away.
+---
+Prefix
+
+Words put in front of cargo, for the times you need them.
+
+NAME=value words set an environment variable for that one run:
+
+  RUST_BACKTRACE=1    shows where a program panicked
+  RUST_LOG=debug    more detail, if the program logs
+  PAPERPULP_MAX_FPS=30    caps a PaperPulp app's frame rate
+
+Other words wrap the command, as in: perf stat, or valgrind.
+
+Words are split on spaces. There's no shell here, so quotes are not special.
+---
+Reading the paper
+
+Errors are red in a terminal, but here they read the same as everything else. Look for lines starting error: or warning:, and the --> line after, which names the file and line.
+
+An error with a code, like error[E0382], has a longer explanation. In a terminal: rustc --explain E0382.
+
+When a job fails, the printer asks whether to copy that run. Its star menu copies everything, saves it as a .txt, or clears the paper.
+---
+When it won't go
+
+"could not find Cargo.toml": the project isn't a Rust project folder. Drop the right folder on the Project tray.
+
+"Blocking waiting for file lock": another cargo is busy with this project, often your editor's. It carries on when that one finishes.
+
+"Still busy; Stop first": one job at a time. Stop, or wait.
+
+A Run that complains it can't pick a binary: choose one with Run target.
+
+A build that seems stuck is often just compiling a large library for the first time. The paper keeps moving while it works.

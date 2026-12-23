@@ -14,6 +14,8 @@ use crate::text_size::{TEXT_LARGE, TEXT_NORMAL};
 /// Bind it with `let go = desk.add_button(Button::new("Undo").with_glyph(glyph::undo));`
 /// and poll `if go.take_pressed() { ... }` in your frame loop.
 pub struct Button {
+    /// The letters shown when folded to a spine, chosen by the enclosing accordion to be unique among neighbours.
+    mark: String,
     pub label: String,
     pub flash: Impulse,
     pub pressed: bool,
@@ -27,6 +29,7 @@ pub struct Button {
 impl Button {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
+            mark: String::new(),
             label: label.into(),
             flash: Impulse::new(7.0),
             pressed: false,
@@ -99,6 +102,12 @@ impl Piece for Button {
 
     fn title(&self) -> &str {
         &self.label
+    }
+
+    fn set_mark(&mut self, mark: &str) {
+        if self.mark != mark {
+            self.mark = mark.to_string();
+        }
     }
 
     fn is_stackable(&self) -> bool {
@@ -256,7 +265,7 @@ impl Piece for Button {
                     };
                     draw_glyph(c, &ctx);
                 } else {
-                    let first: String = self.label.chars().take(1).collect();
+                    let first = crate::piece::spine_letters(&self.mark, &self.label);
                     c.text(FontRole::Mono, &first, rect.center(), TEXT_NORMAL, ink, Align::Center);
                 }
             }

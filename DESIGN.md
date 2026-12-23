@@ -57,7 +57,7 @@ paperpulp/
 | `oklch.rs` | `paperpulp-core::oklch` | Ported cleanly with full unit tests |
 | `palette.rs` | `paperpulp-core::widgets::{dial, slider, wheel, lanes, loupe, tint_disc}` | Decoupled from `GpuVertex` -> `Canvas`; adds `Fold` tiers |
 | `seeds.rs` + `mod.rs` | `paperpulp-core::seeds` | Generic `ParamSpec` + `Store` + comment-preserving save/load |
-| `keybox.rs` | `paperpulp-core::widgets::keydeck` | Generic `KeyDeck<A>` preserving physical `Cap::Col` & tactile flashes |
+| `keybox.rs` | `paperpulp-core::widgets::keyboard` | `Keyboard`: tinsel's / pumpkin patch's grammar (toggles, column knobs, exits) by physical position, glyph caps |
 | `designer.rs` / `tuner.rs` mechanics | `paperpulp-core::motion` & `drag` | Interruptible `Spring`/`Flight`, `DragDrop<T>` with snap-back |
 | `fuzz.rs` + `mirror.rs` | `paperpulp-core::testkit` | Headless CPU rasterizer + scrunch/fuzz verification |
 | Domain screens (`barber`, `tailor`, `temper`, `sitter`, `loom`, `picker`) | Remain in `tinsel` | `tinsel` consumes `paperpulp-core` + `paperpulp-wgpu` |
@@ -294,6 +294,80 @@ Proposal, from the user's sketch:
   pockets get their keys too. Numbers, sliders and dials share one key map (`piece::ValueKeys`, `Nudge`), so they
   can't drift apart: + / − nudge when focused; engaged, arrows step, PageUp / PageDown go ten, Home / End go to the
   ends, Escape / Enter / Tab let go.
+
+## 16. Glyph keyboards, and "show the ends" (session 27)
+
+- **Two apps, one grammar.** Pumpkin patch (unpublished, Windows) and tinsel both grew a wordless settings keyboard,
+  with different keys but the same language: the number row toggles members of a set (cultivars, the cast); each
+  letter column is a knob (one key steps one way, the home-row key resets, the third steps the other way); Escape,
+  Delete and Enter are close-without-keeping, start-fresh, keep. `Keyboard` speaks that grammar directly
+  (`toggle`, `knob`, `cap`, `standard_exits`); `KeyDeck` (a thin early extraction with text legends) is gone.
+- **Show the ends (a standing rule).** Anything with a direction (knobs, steppers, sliders) shows on the control
+  itself what it changes toward. Tinsel's code had the top key step *down*; pumpkin patch's aspect knob put tall
+  on top: both readable only once learned. A knob's top and bottom keys draw its glyph at their end values and the
+  home key the live value, so direction never needs a manual, whichever way the numbers run. Ends are
+  named in code (`.top("Tall", 1.5).bottom("Squat", 0.55)`), not implied by a range's order; the names are also the
+  keys' spoken names.
+- **Positions, not characters.** `Event::KeyAt(KeyPos)` (US-layout names, from winit's physical key codes, never
+  with Cmd / Ctrl / Alt) arrives just before the `Key`; a piece that takes it makes the desk drop that `Key`, so one
+  press never acts twice. Only an engaged board (clicked) or the open overlay takes positions: the desk's own keys
+  (Tab, number keys on star menus, Cmd+) are untouched otherwise. The overlay's opener is the app's choice
+  (`opens_with`), with no default, and is ignored while someone is typing in a piece.
+- **Meters (tinsel's).** Above each knob's column, in a slim gap the ANSI layout keeps between the number row and
+  the letters: one tick per step, bottom end left, top end right; the default's tick taller; only the current step
+  lit (a pointer, not a fill, so the default stays visible). On a grid board (no columns) the meter runs short
+  along the home key's foot.
+- **Outlines as gauges (27b).** `cycle(key, name, var, series)`: one key round a series, Shift + key backward (the
+  layout's Shift keys are never bindable, so Shift is always free). The outline is the gauge: an LED stroke clockwise
+  from the top centre over the value's *place in the series* (index / (n − 1), so {12, 20, 30, 60} lights quarters),
+  wrapping back to plain at the start. Toggles are two-step cycles: lit = full ring (it replaced the accent-tinted
+  rim). Shape, not just colour, so it reads without colour vision. This is the cure for tinsel's frame rate across
+  F1-F4: one key.
+- **One setting, one shape.** `pair(left, right, …)`: neighbours on one row (enforced), `.left` / `.right` ends,
+  a bar along their feet (track, default tick, lit marker), no home key (want home: use a knob). Knobs and pairs are
+  one figure: keys joined by necks (two kissing rounded rectangles: quarter-circle fillets of half the gap, a waist
+  of 40 % of the key, narrower where staggered rows share less edge so openings stay clear of corners), rims left
+  open across each neck; a pair's neck is floored (flush with the feet, 36 % of key height, its facing corners
+  squared) so the bar's bead slides straight through; a column's meter is a rounded tab budding off its top key (ANSI), ticks inside. Any press
+  brightens the whole figure's outline; joined keys don't shake on a refused press (it would tear the neck), their
+  outline pulses instead. Grid boards join only keys that actually meet across one gap.
+- **A look per step:** `.glyphs([a, b, c])` (fn items coerce to one fn-pointer type in an array), indexed by the
+  cycle's place or the toggle's state; otherwise one glyph told the value.
+- **Glyphs that may move.** A cap glyph is `fn(&mut dyn Canvas, &GlyphCtx, value) -> Option<f32>`: the value it
+  shows, and how soon it wants another frame. Library glyphs (`fn(&mut dyn Canvas, &GlyphCtx)`) are accepted as
+  still ones (`IntoCapGlyph`, two marker types so `.glyph(...)` takes either). With Reduce motion the board passes a
+  frozen clock and ignores glyphs' frame requests.
+- **Wordless on screen, never nameless:** every key has a name (hover bubble, a press's bubble with the new value,
+  Read aloud, `describe`).
+- **ISO (28).** `Keyboard::iso`: inverted-L Enter over two rows (`Slot.foot`; one outline from `ell_outline` +
+  `rounded_corners`, face and glyph in the top part, clicks on either part), the key left of Enter on the home row
+  (`Char('\\')`: the same physical code as US backslash), short left Shift with `KeyPos::IntlBackslash` beside it.
+  Bindings are by place, so an app's `.knob('Q', …)` lands on the same key on either board. winit can't tell us
+  which board is plugged in: the app (or its user) chooses.
+
+## 18. Layout and labels, tidied (28)
+
+- **One way to split a strip.** Rows and stacked columns now share `split_room` (spine first, then compact length
+  for pieces promised room, then the rest by what each would like) and `share_room` (shave the ballooned, give to the
+  folded). The column path used to scale everything together, which squeezed folded columns to 18–26 px dots
+  beside a 461 px neighbour. A column claims as one: its widest piece's sizes, its strongest pull.
+- **Marks, not initials.** A folded piece letters its spine with the mark its accordion picks (`Piece::set_mark`,
+  `marks_for`): first letters, and where neighbours collide, word initials for several-word titles or a growing
+  prefix ("Ch" / "Cl" for Check / Clippy, "LT" / "LP" for Lower Tank / Lower Pump), numbers only for ties. Only
+  colliding marks grow. Pieces that letter their spine: Button, BarMeter, DialGauge, XyPlotter, Sparkline, Accordion.
+- **The LED family.** The rocker's green bar now sits under the slide toggle's slot (and its small inline form) and
+  as a pilot light under the lockout's lever well, following each one's spring. Not on the guard switch: its "on" is
+  *armed*, a danger state, and a green go-light would say the opposite.
+
+## 17. The effort meter (27b)
+
+- Tinsel's space bar showed CPU work per frame against its safety net's budget. PaperPulp keeps the number and makes
+  the display a programmer's tool: the host times each frame's work (desk.frame, hook, access tree, encode, submit;
+  not `get_current_texture` or `present`, which wait on the display), the budget is one refresh interval (the
+  monitor's rate, else 60 Hz), and `Desk::note_frame_work` eases a load toward work / budget with a 0.5 s time
+  constant in real time between samples. `PAPERPULP_FRAME_METER=1` or `.with_frame_meter()` draws a 3 px bar along
+  the bottom edge over everything (no layout space), dim when nothing is due. Its reading is taken before the canvas
+  borrows the desk. The meter never asks for frames of its own: a resting app stays at rest.
 
 ## 15. One type scale (session 26d)
 

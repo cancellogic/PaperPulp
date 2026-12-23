@@ -25,6 +25,9 @@ pub const TEXT_HUGE: f32 = BODY_PX * 1.5;
 /// Atkinson Hyperlegible Mono's advance per pixel of font size (measured): with a monospace face, a string's width
 /// is arithmetic, so a `size_hint` can ask for room for its words without a canvas.
 pub const MONO_ADVANCE: f32 = 0.632;
+/// The UI font's average advance per character, in ems, for sizing before any text is measured: ordinary titles
+/// measure 0.48–0.56 ("Release build" 0.48, "Power" 0.56); this sits near the top so estimates err roomy.
+pub const UI_ADVANCE: f32 = 0.54;
 
 /// The body size everything else is a ratio of, before the reader's multiplier.
 pub const BODY_PX: f32 = 12.0;

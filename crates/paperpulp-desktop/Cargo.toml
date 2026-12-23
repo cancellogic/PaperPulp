@@ -35,6 +35,10 @@ name = "bookshelf"
 path = "../../examples/bookshelf.rs"
 
 [[example]]
+name = "glyph_keys"
+path = "../../examples/glyph_keys.rs"
+
+[[example]]
 name = "hello_triangles"
 path = "../../examples/hello_triangles.rs"
 

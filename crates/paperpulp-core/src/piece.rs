@@ -60,6 +60,34 @@ pub enum Key {
     Char(char),
 }
 
+/// A key by where it sits, not what it types. Named after the US layout (the W3C "code" names), so
+/// `KeyPos::Char('q')` is the key left of W on every layout: A on AZERTY, ' on Dvorak. A glyph keyboard binds
+/// positions, so its columns and rows keep their shape whatever the reader's layout.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum KeyPos {
+    /// A key that types a character on the US layout, named by that character, unshifted and lowercase:
+    /// 'a'..='z', '0'..='9', and ` - = [ ] \ ; ' , . /
+    Char(char),
+    Escape,
+    Tab,
+    Enter,
+    Backspace,
+    Delete,
+    Space,
+    /// F1 to F12.
+    F(u8),
+    /// The ISO key between left Shift and Z (no US key there; "IntlBackslash" to the W3C). On ISO boards the key left
+    /// of Enter is `Char('\\')`, the same physical code as the US backslash.
+    IntlBackslash,
+}
+
+impl KeyPos {
+    /// The position named by its US-layout character, any case: `KeyPos::of('Q') == KeyPos::Char('q')`.
+    pub fn of(ch: char) -> Self {
+        KeyPos::Char(ch.to_ascii_lowercase())
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 pub enum Event {
     PointerDown(Vec2),
@@ -67,6 +95,11 @@ pub enum Event {
     PointerUp(Vec2),
     Scroll(Vec2, f32),
     Key(Key),
+    /// Where the key just pressed sits (sent just before its `Key`, never with Cmd / Ctrl / Alt held). A piece that
+    /// takes it (a glyph keyboard that is open or engaged) makes the desk drop the `Key` that follows, so pressing Q
+    /// on the board doesn't also type a "q" elsewhere. `shift`: Shift was held (a glyph keyboard steps backward).
+    /// Everything else can ignore it.
+    KeyAt { pos: KeyPos, shift: bool },
 }
 
 /// Immediate same-frame return value from `Piece::input`.
@@ -209,6 +242,10 @@ pub trait Piece {
     /// Composite pieces (like nested `Accordion`s) override this to lay out children.
     fn on_layout(&mut self, _rect: Rect, _fold: Fold) {}
 
+    /// The letters to show when folded to a spine, chosen by the enclosing accordion so neighbours never share one
+    /// ("Ch" and "Cl" for Check and Clippy, not "C" twice). Pieces that letter their spine keep it; others ignore it.
+    fn set_mark(&mut self, _mark: &str) {}
+
     /// Seconds until this piece next needs a fresh frame if nothing is touched.
     /// `f32::INFINITY` (the default) = still: redraw only on input or when a `Var` it shows changes (the desk
     /// notices those by itself); `0.0` = every frame, while something moves (a spring settling, a live trace);
@@ -345,4 +382,71 @@ pub fn click_center<P: Piece + ?Sized>(piece: &mut P, rect: Rect, fold: Fold) ->
 /// only animation is springs.
 pub fn frames_while_moving(springs: &[&crate::motion::Spring]) -> f32 {
     if springs.iter().any(|s| !s.is_settled()) { 0.0 } else { f32::INFINITY }
+}
+
+/// What a folded piece letters its spine with: the mark its accordion chose, or (alone, before the first layout)
+/// its title's first letter.
+pub(crate) fn spine_letters(mark: &str, title: &str) -> String {
+    if mark.is_empty() { title.chars().take(1).collect() } else { mark.to_string() }
+}
+
+// roadmap: marks for neighbours. Each title has a ladder of marks: its first letter; then its words' initials (up
+// to three) if it has several words, else its first two letters; then its first two, then three letters (spaces
+// skipped). Every title starts on the first rung; titles whose marks collide climb one rung together, up to three
+// times, so only colliding marks grow and most stay one letter. Titles still tied at the top (identical, or the same
+// first three letters) take a number in order: "Log1", "Log2".
+pub(crate) fn marks_for(titles: &[&str]) -> Vec<String> {
+    let ladders: Vec<Vec<String>> = titles
+        .iter()
+        .map(|t| {
+            let letters: Vec<char> = t.chars().filter(|c| !c.is_whitespace()).collect();
+            let prefix = |n: usize| letters.iter().take(n).collect::<String>();
+            let words: Vec<&str> = t.split_whitespace().collect();
+            let second = if words.len() > 1 {
+                words.iter().take(3).filter_map(|w| w.chars().next()).collect()
+            } else {
+                prefix(2)
+            };
+            vec![prefix(1), second, prefix(2), prefix(3)]
+        })
+        .collect();
+    let mut rung = vec![0usize; titles.len()];
+    let marks_at = |rung: &[usize]| -> Vec<String> { (0..titles.len()).map(|i| ladders[i][rung[i]].clone()).collect() };
+    let clash = |marks: &[String], i: usize| marks.iter().enumerate().any(|(j, m)| j != i && *m == marks[i]);
+    for _ in 0..3 {
+        let marks = marks_at(&rung);
+        for (i, step) in rung.iter_mut().enumerate() {
+            if clash(&marks, i) {
+                *step = (*step + 1).min(3);
+            }
+        }
+    }
+    let mut marks = marks_at(&rung);
+    let tied: Vec<bool> = (0..marks.len()).map(|i| clash(&marks, i)).collect();
+    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for i in 0..marks.len() {
+        if tied[i] {
+            let n = count.entry(marks[i].clone()).or_insert(0);
+            *n += 1;
+            marks[i] = format!("{}{}", marks[i], n);
+        }
+    }
+    marks
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::marks_for;
+
+    #[test]
+    fn neighbours_never_share_a_mark_and_most_stay_one_letter() {
+        assert_eq!(marks_for(&["Check", "Build", "Test", "Clippy", "Doc"]), ["Ch", "B", "T", "Cl", "D"]);
+        assert_eq!(marks_for(&["Fuel", "Tach"]), ["F", "T"], "no collision, no growth");
+        assert_eq!(marks_for(&["Lower Tank", "Lower Pump", "Pump"]), ["LT", "LP", "P"], "several words: initials");
+        assert_eq!(marks_for(&["Log", "Log"]), ["Log1", "Log2"], "identical titles are numbered in order");
+        let marks = marks_for(&["Chart", "Charm", "Chat", "Cat", "C"]);
+        for (i, m) in marks.iter().enumerate() {
+            assert!(marks.iter().enumerate().all(|(j, n)| i == j || m != n), "{marks:?}");
+        }
+    }
 }

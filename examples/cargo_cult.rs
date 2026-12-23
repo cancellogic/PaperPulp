@@ -9,6 +9,7 @@
 //!   `RUST_LOG=debug`), the rest wrap the command (`perf stat`, `valgrind`, `/usr/bin/time -v`). Split on spaces; no
 //!   shell, so no quoting.
 //! - **Args:** words after `--`, for Run and Test.
+//! - **Cargo help:** the closed book at the printer's edge, our own guide to each button (cargo_cult_help.txt).
 //! - **Copying:** each job starts a run on the printer (a tear-line with the command). When one fails, the printer
 //!   asks whether to copy that run; the star menu's Copy takes everything on the paper any time.
 //!
@@ -32,8 +33,8 @@ use std::time::{Duration, Instant};
 use paperpulp_core::bubble::{Answer, Bubble};
 use paperpulp_core::desk::Accordion;
 use paperpulp_core::{
-    Button, CycleButton, Desk, InTray, LayoutStyle, ListVar, PieceId, PrinterHandle, PulseVar, Teleprinter, TextInput,
-    TextVar, ToggleSwitch, Var,
+    Book, Button, CycleButton, Desk, InTray, LayoutStyle, ListVar, PieceId, PrinterHandle, PulseVar, Teleprinter, TextInput,
+    Shelf, TextVar, ToggleSwitch, Var,
 };
 use paperpulp_desktop::DesktopApp;
 
@@ -58,7 +59,7 @@ struct Panel {
     prefix_text: TextVar,
     args_text: TextVar,
     out: PrinterHandle,
-    printer_id: PieceId,
+    output_id: PieceId,
 }
 
 // Design notes. Cargo's output is wide and is what you read, so the printer runs the full width and takes the spare
@@ -114,15 +115,20 @@ fn panel() -> Panel {
     let controls_id = desk.add(controls);
     desk.set_share(controls_id, 0.9);
 
+    // The printer, with the help book standing closed at its right edge: open it and it reads beside the output.
     let printer = Teleprinter::new("cargo").with_waker(desk.waker()).with_columns(110);
     let out = printer.handle();
-    let printer_id = desk.add(printer);
-    desk.set_share(printer_id, 3.0);
-    Panel { desk, project, presses, stop, stop_ink, release, targets, target, prefix_text, args_text, out, printer_id }
+    let mut output = Accordion::horizontal("Output");
+    output.add_with_share(printer, 3.0);
+    let shelf = Shelf::new();
+    output.add(Book::new("Cargo help", help_text()).with_cover([0.30, 0.12, 0.04]).on_shelf(&shelf));
+    let output_id = desk.add(output);
+    desk.set_share(output_id, 3.0);
+    Panel { desk, project, presses, stop, stop_ink, release, targets, target, prefix_text, args_text, out, output_id }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let Panel { desk, project, presses, stop, stop_ink, release, targets, target, prefix_text, args_text, out, printer_id } =
+    let Panel { desk, project, presses, stop, stop_ink, release, targets, target, prefix_text, args_text, out, output_id } =
         panel();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()); // set when started by `cargo run`
     let busy = Arc::new(AtomicBool::new(false));
@@ -140,7 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             stop_ink.set(if busy.load(Ordering::SeqCst) { STOP_LIVE } else { STOP_IDLE });
 
             if failed.swap(false, Ordering::SeqCst) {
-                offer = Some(desk.ask(printer_id, "That one failed. Copy its output?", &[("copy", "Copy it"), ("no", "No")]));
+                offer = Some(desk.ask(output_id, "That one failed. Copy its output?", &[("copy", "Copy it"), ("no", "No")]));
             }
             if let Some(answer) = offer.as_ref().and_then(Bubble::answer) {
                 if answer == Answer::Choice("copy".into()) {
@@ -195,6 +201,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .run()?;
     Ok(())
+}
+
+/// The help book's text: our own guide to the panel (cargo_cult_help.txt beside this file; edit it freely), with its
+/// `---` lines turned into page breaks.
+fn help_text() -> String {
+    // By line, not by "\n---\n": a Windows checkout may hand us \r\n endings.
+    include_str!("cargo_cult_help.txt").lines().map(|l| if l.trim() == "---" { "\x0C" } else { l }).collect::<Vec<_>>().join("\n")
 }
 
 /// The tray's path as a project folder: a Cargo.toml means its folder; nothing means here.
@@ -348,6 +361,16 @@ fn start(mut cmd: Command, mut out: PrinterHandle, busy: Arc<AtomicBool>, stoppi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_help_book_has_its_pages() {
+        let text = super::help_text();
+        assert_eq!(text.matches('\x0C').count(), 11, "twelve sections, eleven page breaks");
+        assert!(!text.contains("\n---"), "no break left as text");
+        for button in ["Check", "Build", "Test", "Clippy", "Doc", "Run", "Release build", "Prefix"] {
+            assert!(text.contains(&format!("\n{button}")), "a page for {button}");
+        }
+    }
+
     use super::*;
 
     /// `PAPERPULP_SAVE_RENDERS=1 cargo test -p paperpulp-desktop --example cargo_cult` draws the panel mid-job.

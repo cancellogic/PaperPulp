@@ -112,6 +112,8 @@ impl SparkVar {
 
 /// Compact trend line (Horizontal or Vertical) with a time-adjustable `★` star menu.
 pub struct Sparkline {
+    /// The letters shown when folded to a spine, chosen by the enclosing accordion to be unique among neighbours.
+    mark: String,
     title: String,
     data: SparkVar,
     unit: String,
@@ -132,6 +134,7 @@ pub struct Sparkline {
 impl Sparkline {
     pub fn new(title: impl Into<String>, data: SparkVar) -> Self {
         Self {
+            mark: String::new(),
             title: title.into(),
             data,
             unit: String::new(),
@@ -443,6 +446,12 @@ impl Piece for Sparkline {
         &self.title
     }
 
+    fn set_mark(&mut self, mark: &str) {
+        if self.mark != mark {
+            self.mark = mark.to_string();
+        }
+    }
+
     fn is_stackable(&self) -> bool {
         true
     }
@@ -563,7 +572,7 @@ impl Piece for Sparkline {
             Fold::Spine => {
                 c.fill_rounded_rect(rect, 6.0, theme.spine);
                 c.stroke_rounded_rect(rect, 6.0, 1.1, theme.rim);
-                let first: String = self.title.chars().take(1).collect();
+                let first = crate::piece::spine_letters(&self.mark, &self.title);
                 c.text(FontRole::Mono, &first, rect.center(), TEXT_SMALL, col, Align::Center);
             }
             Fold::Compact | Fold::Open => {

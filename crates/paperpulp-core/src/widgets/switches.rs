@@ -757,6 +757,11 @@ impl Piece for LockoutSwitch {
                 let bar_y = well.bottom() - bar_h - 3.0 - t * (well.h - bar_h - 6.0);
                 let handle = Rect::new(well.x + 4.0, bar_y, (well.w - 8.0).max(12.0), bar_h);
                 c.fill_rounded_rect(handle, 3.0, if on { [0.24, 0.82, 0.42, 1.0] } else { [0.56, 0.58, 0.62, 1.0] });
+                // The family's LED, a pilot light under the well: lit while energized, following the lever.
+                let pilot = Rect::new(well.x + 2.0, well.bottom() + 3.0, well.w - 4.0, (well.h * 0.06).max(2.0));
+                if pilot.bottom() <= rect.bottom() - 16.0 {
+                    crate::widgets::controls::led_bar(c, pilot, t);
+                }
                 c.text(
                     FontRole::Mono,
                     if on { "ON" } else { "OFF" },

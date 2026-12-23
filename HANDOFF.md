@@ -804,7 +804,7 @@ samples, so `set_samples` (one bump per batch) could also desync the paper from 
   lines". `unseen` now counts printed lines, not paper rows. Live petal and CMD_LIVE removed: menu is Copy /
   Save .txt / Reset / Size / wrap. Test added (205 core).
 
-## Noted, not done: Windows resize feels "frozen glacier" (2026-12-21)
+## Noted, not done: Windows resize feels "frozen glacier" (2026-12-21) — CLOSED 2026-12-23: a Windows setting, see below
 - User: dragging the window edge is clunky on Windows, fluid on macOS / Linux; explicitly not a request to recode.
 - Likely cause: Windows runs a modal size/move loop during the drag; winit's `about_to_wait` (where we call
   `request_redraw`) is starved there, and our `WindowEvent::Resized` only sets `needs_redraw`. Try first (on the PC):
@@ -819,6 +819,112 @@ samples, so `set_samples` (one bump per batch) could also desync the paper from 
   `PAPERPULP_SNAPSHOT` (matches its caption). DESIGN had two stale lines (SIZE/size, tear-off); fixed.
   `instrument_bench.png` is the user's screenshot from 12-18: accurate apart from the Drive LED and the type
   scale; a fresh Mac screenshot would beat a CPU snapshot (the moment it shows is mid-story).
+
+## Session 27: glyph keyboards (2026-12-21)
+- User: tinsel's wordless keyboard settings screen (and before it, pumpkin patch's: unpublished, Windows-only) is a
+  generic reusable piece we barely copied. Pumpkin patch: 1..0 toggled cultivars, Q-A-Z leaves, W-S-X flowers,
+  E-D-C fruit rate, R-F-V aspect ratio; keys for planting mode, time speed, wind and weather; only Esc / Delete /
+  Enter matched tinsel. User on direction: tinsel's grew organically ("top steps down"); a tall-on-top aspect key
+  "might not translate"; seeing the pumpkin on the key would have settled it; "going forward we should be more
+  clear about those kinds of things" → the "show the ends" rule (DESIGN §16).
+- User asked whether `.glyph(pumpkin)` takes an animated jack-o'-lantern: yes; designed the glyph contract (value in,
+  `Option<f32>` frames out; Reduce motion freezes the clock).
+- **Built:** `KeyPos` + `Event::KeyAt` (piece.rs); desktop `key_pos` from winit `KeyCode`, sent before the `Key`,
+  never with Cmd / Ctrl / Alt; desk `key_at` + `swallow_key`; `Keyboard` (widgets/keyboard.rs, replaces keydeck.rs:
+  ansi / grid layouts, toggle / knob(top, bottom, home, steps) / cap / standard_exits / opens_with / glyph,
+  `KeyboardHandle` messages, name bubbles, dull pulse, keep key blinks while changed, Escape restores the snapshot);
+  desk overlay (`set_keyboard`, `open_keyboard`, `close_keyboard`, `keyboard_open`; modal, dimmed, faded);
+  `glyph::poly_path` now pub(crate); example `glyph_keys` (a pumpkin patch); `PAPERPULP_SNAPSHOT_KEYS` (and the
+  snapshot now runs the app's hook).
+- Tests: 212 core (+7: knob ends / home / refusal, Escape restores / Enter keeps, commands + waiting keys + Delete
+  alias, spoken names, animated vs still glyph frames, overlay opener and no double typing (the same Q types into
+  an engaged note when the board is closed), engaged pad takes keys and lets go on Escape).
+- Follow-up (user asked if column meters exist; they were dots filling up on the home key): now tinsel's meter:
+  ticks in a METER_GAP (0.4 key) above each knob's top key, home tick taller, only the current step lit;
+  `meter_ticks` (+ test that they sit in the gap, point at now, mark home). 213 core tests.
+- Not yet: ISO layout. Pumpkin patch's own key choices weren't needed (the grammar is what transferred).
+
+## Session 27b: cycle keys, lanes, pairs, looks per step, effort meter (2026-12-23)
+- User: keycaps whose outline is a glowing gauge for a cycled value (0, .25, .5, .75, 1; 0.5 = right half lit);
+  knob keys and ticker should look linked; a two-key horizontal adjuster with a bar at the keys' feet ({R T}, {H J});
+  a simple way to change glyphs with state ("tinsel's frame rate across F1-F4 is wasteful"); tinsel's space-bar
+  "drawing framework effort" bar should become a diagnostic a programmer can pop up anywhere. Shift + key steps
+  back ("unless each shift is mapped to a key": in our layout Shift keys are never bindable).
+- **Built:** `Event::KeyAt { pos, shift }` (desktop sends Shift; snapshot capitals = Shift); `Keyboard::cycle`,
+  `pair`/`left`/`right`, `glyphs([…])`; `Role::Cycle`, `KnobKind::{Column, Pair}`, `Knob.pulse`, `place_in`,
+  `ring_points` (clockwise from top centre), `Fx.ring` (toggles too), `channels`, `pair_bars`, `bind_value`,
+  snapshots per bind and per knob (Escape restores cycles and pairs). Desk: `show_frame_meter`, `frame_meter_shown`,
+  `frame_load`, `note_frame_work`, `draw_frame_meter`. Desktop: timing around desk.frame..submit (not the waits),
+  `with_frame_meter`, `PAPERPULP_FRAME_METER`. Example glyph_keys: Wind cycle (G), Rain pair (H J), Moon cycle with
+  a look per phase (M), wind streaks / rain / moon in the patch.
+- Tests: 219 core (+7: cycle steps / Shift / wraps / Escape, ring geometry, pair stepping + bar + lane, pair must be
+  neighbours, column lane + per-step looks, load easing). Checked renders: rings at 0, ¼, ½, ¾, 1 match the spec.
+- One mistake of mine: a test that counted presses wrong (0.25 needs four to wrap, not three); the code was right.
+
+## Session 27c: necks instead of lanes (2026-12-23)
+
+- User's idea: linked keys open into each other "like a pore between two splitting bacteria". `channels()` (lane) is
+  gone; `joins()` finds keys of one figure meeting across one gap (column top-home-bottom, pair left-right, meter tab
+  to top key); `Join` carries axis, waist, fillet; `neck()` fills and strokes the fillet sides; `open_rim()` strokes
+  a key's rim with gaps where its necks open (outline walked in 1.5 px steps). `meter_tabs()`: ANSI column meters
+  live in a tab above the top key. Pair glyphs sit above the bar. No wiggle for joined keys; `C_FIGURE` glow.
+- First render showed rims crossing the necks (translucent face can't hide them) → open rims. Second showed stray
+  hooks under A→Z: staggered rows share only 0.4 key of edge, so the opening hit the corners → waist capped by
+  overlap. Render after: clean (/tmp/necks.png on Q-J pressed).
+- Tests: still 219 (the two lane assertions became neck/tab assertions: tab just above Q holding the ticks,
+  three joins tab-Q-A-Z, pair one sideways join, grid has no tab).
+- User's nudge: the pair's neck moved down to the floor (`Join::floored`: corners opened and squared, straight floor
+  line, upper fillet only) so the bead slides through. Looks like one wide key notched from the top.
+- Caps Lock indicator: skipped (winit doesn't report lock state; guessing from typed text is OS-particular).
+
+## Session 28: loose ends (2026-12-23)
+
+- User: go ahead with neighbour sharing in columns, folded labels, LED bars, keyboard layouts. Header height: user
+  unsure what it means (explained in chat; not built).
+- **Columns (Stack path).** Probing first showed worse than "doesn't shave": the slot path scaled all widths
+  together, so at 600×300 a printer column was a 26 px pip beside a 461 px one, at 700 both switches 18 px pips.
+  Now both paths call free fns `split_room` + `share_room` over `Claim`s (the old `share_with_folded` method is
+  gone); a column claims with its widest piece's sizes. Test: no column below spine width, none a Pip, room used.
+- **Marks.** `Piece::set_mark` (default no-op), `piece::marks_for`, `piece::spine_letters`; Accordion sets marks in
+  `notify_children`. A `mark: String` field on Button, BarMeter, DialGauge, XyPlotter, Sparkline, Accordion.
+  cargo_cult at 2×: Ch B T Cl. CycleButton still shows its state label's first letter (it changes with state).
+  3-letter marks at 2× text could overflow a 30 px spine (not seen yet).
+- **LEDs.** ToggleSwitch (both forms) and LockoutSwitch (pilot under the well); GuardSwitch deliberately not.
+- **ISO.** `Layout::Iso`, `Keyboard::iso`, `KeyPos::IntlBackslash` (desktop maps it), `Slot.foot`, `foot_rect`,
+  `ell_outline`, `rounded_corners`, `full_board()` replaces `== Layout::Ansi`. Test: L Enter, hash key, extra key,
+  clicks on the foot, binds by place.
+- Seen in passing, not fixed: cargo_cult at 2× clips "Release build" and Run target shows only "_".
+- Tests: 222 core (+3) + 4 desktop.
+
+## Session 28b: cargo_cult's Release switch and help book (2026-12-23)
+
+- User: fix "Release build" clipping at 2× "with a nudge towards wider"; add a help book (own approximation of cargo
+  help for the GUI, in a closed book). Licence note given: cargo is MIT/Apache-2.0 (no EULA); we wrote our own anyway.
+- **Diagnosis, after a wrong first lever:** I first raised the switch's share (1.5, then 3): almost no change. At 2×
+  the row is short, everything is Compact, and shares only split what's left after compact bases. The switch's
+  compact hint (76) never covered its title (110 at 1×). Fix in the library: ToggleSwitch Open/Compact hints are
+  at least title length × `text_size::UI_ADVANCE` (0.54 em, measured: titles run 0.48–0.56) × TEXT_LARGE + 20, and
+  its title draws through `fit_width` ("…" instead of clipping) when squeezed anyway. Share in cargo_cult removed.
+  Test checks hints against measured titles.
+- **Trade at 2× in a 980 px window:** the top row is ~30 px short for all five, so the least-touched (Project tray
+  at startup) folds to a spine; Run/Stop then take the spare and look big. 1× unchanged. Not "fixed": asked user.
+- **Help book:** `examples/cargo_cult_help.txt` (12 sections; `---` lines are page breaks, split by line for CRLF
+  checkouts), shown by a `Book` on a one-book `Shelf` in a horizontal "Output" accordion with the printer (share 3),
+  so it stands closed at the printer's right edge and opens beside the output. `printer_id` became `output_id` (the
+  failure question anchors there). Example test: 11 page breaks, a page per button. Facts checked against the
+  example's code: --release applies to every verb (book says so), Run with no target = cargo's default.
+- Run target's "_" in snapshots is the "—" placeholder before `cargo metadata` answers (snapshot = first frames).
+
+## Note: Windows resizing (2026-12-23)
+
+- User tried it: Windows showed only an outline while dragging, and the layout updated on release. User is fine with
+  that. My note to them: live contents while dragging is a Windows setting ("Show window contents while dragging",
+  under Performance Options > Visual effects; on by default, but off in Remote Desktop sessions and some VMs or
+  tuned installs). If it's turned on and the window contents freeze or smear during a drag, that one is ours: try
+  `window.request_redraw()` in the Resized arm. Not changed; nothing to fix unless that shows up.
+- **Closed:** user ticked the setting on the PC: the layout flows during the drag, no freeze. README's Windows
+  section now explains both behaviours (best appearance = live re-layout, best performance = outline, then one
+  layout on release). Removed from the open list.
 
 ## Pre-publish checklist (before GitHub / crates.io)
 - [ ] **Run the bench on a real display.** The desktop event-loop changes (sleep until due, focus handling) and all
