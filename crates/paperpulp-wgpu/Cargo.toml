@@ -4,9 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Thin single-pipeline wgpu renderer and OverlayHost for paperpulp"
 
 [dependencies]
-paperpulp-core = { path = "../paperpulp-core" }
+paperpulp-core.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true

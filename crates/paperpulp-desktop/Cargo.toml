@@ -4,11 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Batteries-included winit + wgpu desktop host for paperpulp"
 
 [dependencies]
-paperpulp-core = { path = "../paperpulp-core" }
-paperpulp-wgpu = { path = "../paperpulp-wgpu" }
+paperpulp-core.workspace = true
+paperpulp-wgpu.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 pollster.workspace = true
@@ -21,7 +24,7 @@ accesskit = { version = "0.25", optional = true }
 
 [dev-dependencies]
 # Examples render themselves to PNG in their tests (to look at a layout without a display).
-paperpulp-core = { path = "../paperpulp-core", features = ["testkit-png"] }
+paperpulp-core = { workspace = true, features = ["testkit-png"] }
 
 [features]
 default = ["clipboard", "accessibility"]

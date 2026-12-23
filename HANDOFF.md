@@ -926,6 +926,27 @@ samples, so `set_samples` (one bump per batch) could also desync the paper from 
   section now explains both behaviours (best appearance = live re-layout, best performance = outline, then one
   layout on release). Removed from the open list.
 
+## Note: README screenshot (2026-12-23)
+
+- User took a fresh instrument_bench shot on the Mac (16", small text, big screen) but prefers the current README
+  image for the web; letting its age slide. It predates the LED bars and the type scale (Freq reads "2.0 Hz"
+  squeezed). It's a mid-story moment (alarm latched, Carla's note, lunch bubble), which snapshot mode can't stage
+  from the first frames. Refresh before a crates.io release, not before.
+
+## Session 28c: ready for crates.io (dry run clean) (2026-12-23)
+
+- User ran `cargo publish --dry-run` on the Mac: "dependency `paperpulp-core` does not specify a version".
+- Fixed: `[workspace.dependencies]` has `paperpulp-core` / `paperpulp-wgpu` with path + version "0.1.0"; the crates
+  use `.workspace = true` (desktop's dev-dependency adds `testkit-png` on top). Workspace-inherited `readme`,
+  `keywords` (gui, widgets, wgpu, instruments, accessibility), `categories` (gui, graphics, rendering, visualization,
+  accessibility). LICENSE copied into each crate folder (MIT's notice must travel with the code; files outside a
+  crate can't be packaged). Keep the four LICENSE copies identical if it ever changes.
+- `cargo publish --workspace --dry-run` here: all three verify and package (core 469 KiB compressed with fonts +
+  OFL.txt, wgpu 27 KiB, desktop 53 KiB). Remaining warnings: the eight examples are left out (outside the crate
+  folder). Asked the user: move them to crates/paperpulp-desktop/examples/ (shipped, docs.rs shows them) or leave.
+- `cargo search`: paperpulp, paperpulp-core, paperpulp-wgpu, paperpulp-desktop all free (search itself verified).
+- On the Mac, cargo refuses uncommitted changes: commit first (or `--allow-dirty` for dry runs only).
+
 ## Pre-publish checklist (before GitHub / crates.io)
 - [ ] **Run the bench on a real display.** The desktop event-loop changes (sleep until due, focus handling) and all
       the gauge/chart visuals were only checked headlessly. Check responsiveness, focus loss, the 2 Hz flash, and resizing.
@@ -933,11 +954,11 @@ samples, so `set_samples` (one bump per batch) could also desync the paper from 
 - [x] **Bundled fonts:** OFL.txt added (verified from upstream). Was: `AtkinsonHyperlegibleNext.ttf` / `AtkinsonHyperlegibleMono.ttf`. I believe these are under the
       SIL Open Font License, which requires shipping the OFL text with them. Verify, and add `assets/fonts/OFL.txt`.
 - [x] **README.md** written; `repository` set. Still to add: `readme`, `keywords`, `categories` in Cargo.toml.
-- [ ] **Path dependencies need versions to publish:** `paperpulp-core = { path = "../paperpulp-core", version = "0.1.0" }`
+- [x] **Path dependencies need versions to publish** (28c, via workspace.dependencies): `paperpulp-core = { path = "../paperpulp-core", version = "0.1.0" }`
       (same for `paperpulp-wgpu`). Publish order: core → wgpu → desktop.
 - [ ] **Examples live outside the crate directory** (`../../examples/*.rs` in paperpulp-desktop). `cargo package` only
       includes files under the crate root. Check with `cargo publish --dry-run -p paperpulp-desktop`.
-- [ ] `cargo search paperpulp` to confirm the names are free.
+- [x] `cargo search paperpulp` to confirm the names are free (28c: all four free).
 - [ ] **Breaking changes this session, for a CHANGELOG:** `Desk::focus()` is `None` while the focus is on a pocket or
       a bubble (it's a place now); `TextEngine::layout_run` returns `PlacedGlyph` (crate-private); new default feature
       `bitmap-emoji` pulls in `png`. Earlier: `Piece::next_frame_in` now defaults to still (INFINITY); `Var<T>` and `BoundPiece::Value` require `PartialEq`; `Desk::add` returns `PieceId`; `Desk::popup` returns `PopupHandle`; `DialGauge` takes engineering units; `GaugeZone`/`with_zone`
