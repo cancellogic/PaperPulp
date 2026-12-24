@@ -33,34 +33,5 @@ accessibility = ["dep:accesskit_winit", "dep:accesskit"]
 # Without it, copies go to temp files (paperpulp-core's fallback).
 clipboard = ["dep:arboard"]
 
-[[example]]
-name = "bookshelf"
-path = "../../examples/bookshelf.rs"
-
-[[example]]
-name = "glyph_keys"
-path = "../../examples/glyph_keys.rs"
-
-[[example]]
-name = "hello_triangles"
-path = "../../examples/hello_triangles.rs"
-
-[[example]]
-name = "paper_bench"
-path = "../../examples/paper_bench.rs"
-
-[[example]]
-name = "plant_log"
-path = "../../examples/plant_log.rs"
-
-[[example]]
-name = "scrunch_bench"
-path = "../../examples/scrunch_bench.rs"
-
-[[example]]
-name = "instrument_bench"
-path = "../../examples/instrument_bench.rs"
-
-[[example]]
-name = "cargo_cult"
-path = "../../examples/cargo_cult.rs"
+# The examples live in ./examples and are found by cargo on their own: `cargo run --example instrument_bench`
+# works from here or from the workspace root, and they ship with the crate.

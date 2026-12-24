@@ -4,6 +4,7 @@ members = [
     "crates/paperpulp-core",
     "crates/paperpulp-wgpu",
     "crates/paperpulp-desktop",
+    "crates/paperpulp",
 ]
 
 [workspace.package]
@@ -19,6 +20,7 @@ categories = ["gui", "graphics", "rendering", "visualization", "accessibility"]
 # Our own crates: a path for working here, a version for crates.io (publishing drops the path and keeps the version).
 paperpulp-core = { path = "crates/paperpulp-core", version = "0.1.0" }
 paperpulp-wgpu = { path = "crates/paperpulp-wgpu", version = "0.1.0" }
+paperpulp-desktop = { path = "crates/paperpulp-desktop", version = "0.1.0", default-features = false }
 lyon = "1.0"
 ttf-parser = "0.25"
 bytemuck = { version = "1", features = ["derive"] }

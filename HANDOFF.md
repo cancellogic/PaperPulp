@@ -947,8 +947,169 @@ samples, so `set_samples` (one bump per batch) could also desync the paper from 
 - `cargo search`: paperpulp, paperpulp-core, paperpulp-wgpu, paperpulp-desktop all free (search itself verified).
 - On the Mac, cargo refuses uncommitted changes: commit first (or `--allow-dirty` for dry runs only).
 
+## Session 28d: examples moved into the desktop crate (2026-12-23)
+
+- User: "i dont love moving the examples... but we might as well reorg the repo". Moved `examples/*` (8 .rs +
+  cargo_cult_help.txt) to `crates/paperpulp-desktop/examples/`; removed the eight `[[example]]` entries (cargo
+  discovers them). `cargo run --example X` still works from the root. DESIGN's tree and README updated.
+- Dry run: no warnings at all; desktop now 18 files, 82 KiB compressed, examples included. Ready to publish
+  0.1.0 once committed.
+
+## Planned, not started: paper vaudeville (design talk, 2026-12-24)
+
+- User's picture: a plaid, stringed paper puppet dancing a 20 s sequence on a three-layer paper vaudeville stage
+  (backdrop; chair + dancer; front curtain that opens/closes); chair moves. Poseable feet, hands, head, eyes,
+  mouth (upper/lower lip). z/x step keyframes back/forward; a/s change the step; q/e or the wheel move the selected
+  object in depth. Pendulum physics between keys, rubber bands pulling toward the next key. Unbound keys invisible.
+- Agreed so far:
+  - Key times are integer frames at 60 fps (0..1200 for 20 s), never float seconds. Step ladder for a/s, in
+    frames: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60, 120, 180, 240, 300 (divisors of 60 to 30, then 1–5 s).
+    Shown as "15 f · 0.25 s". Physics substeps divide a frame (e.g. 4 × 1/240 s).
+  - It's a PaperPulp demo: no exporting the dance (video or otherwise), no 24 fps. Plain 60 fps frames, no 120 Hz
+    tick base.
+  - Saving: one dance, one slot. Enter opens a load/save menu (Enter already means "keep" on glyph keyboards,
+    so it reads the same). A text file in our settings format; reuse save_sheet.rs where it fits.
+  - "It's a demo: good, not commercial grade." Stage code in PaperPulp should be easy to edit, little boilerplate.
+  - Face: an adjustable line-of-sight point; expressions surprise, scared, mad, happy, suave, normal; eyes closed.
+    (Proposed: expression and eyes-closed as separate channels, so happy-with-eyes-closed exists; the head turns
+    part way toward the gaze point, lagging the eyes.)
+  - Physics lean human (gravity, momentum, elbows/knees bend one way, feet stay on the stage floor), with a nod
+    to a stringed paper puppet (the strings carry the weight, so no balance simulation). So keys are targets the
+    body is pulled toward, arriving with natural lag/overshoot ("loose", answered).
+  - The dance can be saved and replayed. No sound.
+  - (29) Big eyes (appeal, and gaze must read at the back of the stage at 0.55 scale). Proposed brows: they carry
+    mad vs scared vs surprised. A dance partner: a second puppet (own channels, own plaid); holding hands as a
+    target the hand is pulled toward, not a rigid link (a linked pair is the chained-pendulum tuning trap again);
+    gaze can be keyed to "look at partner". Chair liked as is.
+  - The partner: "a pinker plaid-er princess". Same rig as the dancer; costume differs: a pink tartan dress
+    (Sett::Candy) whose skirt is one rigid part pinned at the hips (a single pendulum, so a twirl swings it), a
+    paper crown, long hair as one rigid part pinned at the head. Rig + costume kept separate in code.
+  - Depth: smooth. Five stops that q/e snap to for the demo; underneath a continuous depth (user floated ~20 layers
+    for smoother movement; proposed: just a float, draw order sorted by depth each frame, size and height on stage
+    following depth).
+  - Collisions are fudged: an impact wobble (an Impulse spring) and a twist about the piece's vertical axis
+    (horizontal squash by cos θ plus a slight skew, reading as the paper turning away). No real collision solve.
+  - No segmented paper droop (user's call: chained pendulums are chaotic and a tuning nightmare; not needed for a
+    demo). Limbs stay rigid paper parts pinned at joints: two segments per arm/leg, as planned.
+  - Default step 15 frames, easy to change (a/s, and one constant).
+  - A dialogue track: the actor says or thinks things on the timeline (speech/thought bubbles keyed like any other
+    channel, text + kind + how long). Reuse bubble.rs; lines land in the desk's dialogue log (What button).
+    Proposed: on the stage, a secondary click on the actor adds a say/think at the current frame.
+- Proposed (not yet confirmed): per-channel keys (each joint angle, position, depth, curtain, chair has its own
+  sorted keys) rather than whole-pose keyframes; deterministic sim recomputed from the start or from 1 s
+  checkpoints when scrubbing; key pose shown as a ghost beside the simulated puppet; two-bone IK for dragging
+  hands/feet; face parts on glyph-keyboard knobs; selection by capture triangles (hit test + silhouette glow).
+  Milestones: stage → puppet → timeline → physics → save/play.
+- Open questions to the user: what a secondary click means off the stage (menu vs thought bubble). Decided: an example inside PaperPulp; Stage + timeline become library pieces,
+  the puppet rig and its physics start in the example's file.
+
+## Session 29: the stage, milestone 1 of the vaudeville (2026-12-24)
+
+- User: "go" on milestone 1 (stage, props, depth, selection, curtain, bumps; no puppet/timeline/physics yet).
+- New `widgets/stage.rs` (`Stage`, `Prop`, `PropCtx`, `DEPTH_STOPS`), `Canvas::fill_polygon`, example
+  `vaudeville` (chair + plaid stand-in figure). See DESIGN §19.
+- Mistakes on the way: (1) the first desk render "couldn't select": my scripted click landed in the sliver between
+  torso and arm, and shape hit-testing rightly said no; (2) the first halo swelled the silhouette about its middle,
+  so glow drifted off the head and feet; replaced by 8 compass-point nudges.
+- Stage's spine fold draws the title's first letter (doesn't take a mark yet). The stage takes keys only while
+  engaged (click, or focus + Enter/Space); Escape lets go.
+- Tests: 230 core (+7 stage), 4 desktop, 1 vaudeville + 5 cargo_cult example tests.
+- Next (milestone 2): the puppet rig (rigid paper parts pinned at joints, two-bone IK for drag, face with gaze
+  point, expressions, eyes-closed channel).
+
+## Session 29b: the puppets, milestone 2 (2026-12-24)
+
+- User: "go ahead". `Look` trait in stage.rs (see DESIGN §19); puppets in the vaudeville example: dancer and
+  princess, rig + face + costumes, poses held still (no keys/physics yet). Keys on a selected puppet: 1–6
+  expressions, B eyes. User on the faces: "instantly more love-able ... The expressions are great."
+- Mistakes on the way: `Rect::union` ignores zero-size rects, so folding points into a drawn extent did nothing
+  (min/max by hand); out-of-reach IK aimed the forearm at the far target (kinked arm; test caught it); neck strip
+  drawn over the collar; suave's half-lid didn't read (lid line added); surprised mouth was a D (corners sink
+  with openness).
+- User's requests for milestone 3 (timeline), arrived mid-build: a draggable bead-on-a-line time slider under the
+  pelmet; closing then opening the curtain plays at normal speed until anything else is clicked or touched.
+  Question asked: does that play start from the beginning or from where the bead is?
+- Tests: 232 core (+2 stage Look tests), 4 desktop, 6 vaudeville, 5 cargo_cult.
+
+## Session 29c: the timeline, milestone 3 (2026-12-24)
+
+- User: "go ahead" with the bead line and keyframe playback, plus (mid-build) "1234567 numbers above our puppets
+  when the heads are selected". My call, told to the user: reopening the curtain plays from the top (not from the
+  bead); one line to change if they'd rather.
+- New `widgets/timeline.rs`; Stage gains tracks per prop, auto-keying (`edit`, `key_changes`), `set_frame`,
+  `play_from_top`, `stop`, the bead line; `Look` gains `pose` / `set_pose` / `stepped`. Puppets expose 14
+  channels and the number row (chips clickable; 7 = eyes; B still works). See DESIGN §19.
+- Mistakes on the way: a borrow clash in the key fallthrough; the gaze ring sits on the face when looking out, so
+  a click on the face grabbed the gaze, not the head, and the row never showed (now any click on the head shows
+  it); the bead line first ran through the pelmet's scallops.
+- Tests: 239 core (+5 stage timeline, +3 timeline), 4 desktop, 9 vaudeville (incl. key-then-play end to end), 5
+  cargo_cult.
+- Next (milestone 4): physics between keys (pendulum swing and momentum, rubber bands toward the next key,
+  deterministic fixed steps, recomputed from the start or 1 s checkpoints when scrubbing). Then milestone 5:
+  Enter opens load/save, one dance in one slot.
+
+## Session 29d: the line in the curtain, the Stagehand's Book (2026-12-24)
+
+- User: raise the line and bead into the red pelmet under the title, make them glow as an obvious control; the
+  folded side bar should fold out further with instructions. I started reading the Preferences pocket (the "side
+  bar" is the shared reader-preferences pocket), user said "stop", then: "just add a closed stage hand help book
+  to the right side... rather than repipe our accessibility menu". Done that way: nothing in prefs changed.
+- `vaudeville_help.txt` (9 pages, `---` breaks, CRLF-safe loader as in cargo_cult) shown by a `Book` on a
+  one-book `Shelf`, closed at the right. Window 900 × 580. Example test: 8 breaks, the main topics present.
+- User: "a great one showcasing what paperpulp and a triangle interface does really well ... much better than
+  hello triangle in many ways." Worth considering it for the README's lead picture someday.
+
+## Session 29e: a "Close book" button on every book's last page (2026-12-24)
+
+- User: "a concession to first time users that don't know what the star menu even is". `Book::paint_page` draws a
+  "Close book" pill where the last page's number would be; `Book::input` checks `on_close_pill` (any showing slot
+  that is the last page) before turning pages, and does `Leaf::Close` (shelf: back on it; no shelf: folds).
+  Lettering in page ink, outline in folio ink. Test: a two-book shelf, take one down, click the pill, back on.
+- Notebook doesn't have it (a notebook is written in, its "last page" moves); ask if wanted.
+- False alarm on the way: my scripted spine click "didn't open" the book because I clicked 5 frames in, while the
+  layout was still folding the book shut (it was Compact for those frames); a click after it settles works.
+
+## Session 29f: the Stagehand's Book sells PaperPulp (2026-12-24)
+
+- User: the book should sell PaperPulp more: triangles make selecting easy, menus on objects make stage direction
+  easy, interfaces can be non-standard. Replaced the last page with three: "Made of triangles" (shape picking,
+  the glow from the same triangles, letters too), "Controls where the action is" (number row, gaze ring, bead,
+  curtain; unusual when the work calls for it, plain when not, readable aloud either way), "Behind the scenes"
+  (pins, faces as numbers, whole frames). Claims kept to what the demo really does. 11 pages; test updated.
+
+## Session 29g: star menus on props (2026-12-24)
+
+- User: "do we/should we write star menu code for objects? I guess we should" then "go ahead. Most of this should
+  land in paperpulp and only a few lines in our vaudeville demo." Library: `Look::menu` / `Look::menu_pick`, the
+  stage's own petals, the star drawn and hit-tested, `take_radial_request`, picks applied in `step` (DESIGN §19).
+  Demo: ~25 lines (Face branch, Look at audience, Stand up straight) plus a test. Book's Faces page mentions the
+  star. Right-click to open it waits for a secondary-click event (none exists yet).
+- Tests: 241 core (+1), vaudeville 11 (+1).
+
+## Session 29h: back to publishing (2026-12-24)
+
+- User: "I love this demo ... likely a good GUI stopping point for us. And we return to publishing to crates.io".
+  Vaudeville milestones 4 (physics) and 5 (Enter: load/save) stay planned in the notes above.
+- Pre-publish fixes: two broken rustdoc links to `Book` (desk.rs, bubble.rs): `cargo doc --workspace --no-deps`
+  now has no warnings (docs.rs builds these). README pictures now absolute
+  (`https://github.com/cancellogic/paperpulp/raw/HEAD/docs/images/...`): crates.io shows the README from inside each
+  crate's folder, where relative `docs/images/...` paths would likely break. CHANGELOG.md added (0.1.0 = first
+  release). Asked the user about the bare `paperpulp` name (a small facade crate).
+
+## Session 29i: the `paperpulp` front-door crate (2026-12-24)
+
+- User: "yes please" to a facade under the free bare name. `crates/paperpulp`: re-exports `paperpulp_core::*` at the
+  root plus `DesktopApp`, `show`, `voice`, `HostEvent`, the fallback-font helpers; its `prelude` is the desktop
+  prelude. Features `clipboard` / `accessibility` (default) pass through to paperpulp-desktop.
+- Caught: cargo IGNORES a member's `default-features = false` when the workspace dependency doesn't say it (warned
+  "could become a hard error"); so `workspace.dependencies.paperpulp-desktop` has `default-features = false` and
+  the facade picks features. Verified with `cargo tree -f "{p} [{f}]"`: on = [accessibility, clipboard], off = [].
+- README: `cargo add paperpulp`; snippets use `paperpulp::`; workspace table row; 9 examples; DESIGN, HANDOFF,
+  LICENSE and OFL links absolute (`blob/HEAD`), as relative ones break on crates.io. CHANGELOG mentions it.
+- Dry run: four crates, uploaded core → wgpu → desktop → paperpulp.
+
 ## Pre-publish checklist (before GitHub / crates.io)
-- [ ] **Run the bench on a real display.** The desktop event-loop changes (sleep until due, focus handling) and all
+- [x] (user ran instrument_bench on the Mac, Windows and the Pi, sessions 25–28) **Run the bench on a real display.** The desktop event-loop changes (sleep until due, focus handling) and all
       the gauge/chart visuals were only checked headlessly. Check responsiveness, focus loss, the 2 Hz flash, and resizing.
 - [x] **LICENSE file** (MIT), holder "Dustan D" to match the GitHub repo's own LICENSE.
 - [x] **Bundled fonts:** OFL.txt added (verified from upstream). Was: `AtkinsonHyperlegibleNext.ttf` / `AtkinsonHyperlegibleMono.ttf`. I believe these are under the
@@ -956,10 +1117,11 @@ samples, so `set_samples` (one bump per batch) could also desync the paper from 
 - [x] **README.md** written; `repository` set. Still to add: `readme`, `keywords`, `categories` in Cargo.toml.
 - [x] **Path dependencies need versions to publish** (28c, via workspace.dependencies): `paperpulp-core = { path = "../paperpulp-core", version = "0.1.0" }`
       (same for `paperpulp-wgpu`). Publish order: core → wgpu → desktop.
-- [ ] **Examples live outside the crate directory** (`../../examples/*.rs` in paperpulp-desktop). `cargo package` only
+- [x] (28d: moved into crates/paperpulp-desktop/examples) **Examples live outside the crate directory** (`../../examples/*.rs` in paperpulp-desktop). `cargo package` only
       includes files under the crate root. Check with `cargo publish --dry-run -p paperpulp-desktop`.
 - [x] `cargo search paperpulp` to confirm the names are free (28c: all four free).
-- [ ] **Breaking changes this session, for a CHANGELOG:** `Desk::focus()` is `None` while the focus is on a pocket or
+- [x] (29h: CHANGELOG.md written for 0.1.0 as a first release; this internal list kept for the author's own apps)
+      **Breaking changes this session, for a CHANGELOG:** `Desk::focus()` is `None` while the focus is on a pocket or
       a bubble (it's a place now); `TextEngine::layout_run` returns `PlacedGlyph` (crate-private); new default feature
       `bitmap-emoji` pulls in `png`. Earlier: `Piece::next_frame_in` now defaults to still (INFINITY); `Var<T>` and `BoundPiece::Value` require `PartialEq`; `Desk::add` returns `PieceId`; `Desk::popup` returns `PopupHandle`; `DialGauge` takes engineering units; `GaugeZone`/`with_zone`
       removed; `RotaryChart::new` takes `ChartVar` (not `ScopeVar`); the radial launch moved from private mailboxes to

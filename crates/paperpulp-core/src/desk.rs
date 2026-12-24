@@ -1685,7 +1685,7 @@ impl Desk {
         self.dialogue_sheet.save_dir = Some(dir.into());
     }
 
-    /// Export the current chronological dialogue log as a standalone readable/saveable [`Book`].
+    /// Export the current chronological dialogue log as a standalone readable/saveable [`Book`](crate::widgets::Book).
     pub fn dialogue_log_book(&self, title: impl Into<String>) -> crate::widgets::Book {
         self.bubbles.voice.log().to_book(title)
     }

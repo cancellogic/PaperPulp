@@ -247,7 +247,7 @@ impl DialogueLog {
         out
     }
 
-    /// Snapshot the chronological dialogue log into a standalone readable/saveable [`Book`].
+    /// Snapshot the chronological dialogue log into a standalone readable/saveable [`Book`](crate::widgets::Book).
     pub fn to_book(&self, title: impl Into<String>) -> crate::widgets::Book {
         crate::widgets::Book::new(title, self.format_transcript())
     }

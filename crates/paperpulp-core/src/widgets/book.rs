@@ -21,6 +21,9 @@
 //! *Shelf.* Books sharing a `Shelf` start as spines; taking one down puts the open one back. Close (star menu)
 //! puts it away. A book asks the layout for room (`wants_room`) only while it's out.
 //!
+//! *Close book.* The last page carries a "Close book" button where its number would be, for readers who haven't met
+//! the star menu. It does what the menu's Close does.
+//!
 //! *Star menu.* A dark star in a yellow disc in the title strip: Close book, Prior page, Next page, Size (Larger /
 //! Smaller), Copy page, Copy all, Save .txt.
 //! Size sets this book's own print size (a large-print edition), leaving the rest of the desk alone; Ctrl+ / Ctrl-
@@ -337,6 +340,25 @@ impl Book {
         }
     }
 
+    /// The last page's close button, where a page number would be.
+    fn close_pill(page: Rect) -> Rect {
+        let s = page.w / PAPER_SIZE.x;
+        let (w, h) = (96.0 * s, 22.0 * s);
+        Rect::new(page.center().x - w * 0.5, page.bottom() - 11.0 * s - h * 0.5, w, h)
+    }
+
+    /// The close button, if the last page is showing and `at` is on it.
+    fn on_close_pill(&self, rect: Rect, fold: Fold, at: Vec2) -> bool {
+        let (p, count, area) = (self.r.shown(), self.r.count.get(), Self::page_area(rect));
+        let slots = if fold == Fold::Open {
+            let (_, first, second) = self.spread(area);
+            vec![(p, first), (p + 1, second)]
+        } else {
+            vec![(p, Self::single(area).1)]
+        };
+        slots.into_iter().any(|(idx, page)| idx + 1 == count && Self::close_pill(page).inset(-4.0, -4.0).contains(at))
+    }
+
     /// Where the star sits on an open card.
     fn star_at(rect: Rect) -> Vec2 {
         Vec2::new(rect.right() - 16.0, rect.y + 14.0)
@@ -384,7 +406,14 @@ impl Book {
         let area = Rect::new(r.x + l * s, r.y + t * s, area.w * s, area.h * s);
         let line_h = style.line_h(c) * s;
         draw_lines(c, lines, area, line_h, style.font * s, PAGE_INK);
-        if idx < count {
+        if idx + 1 == count {
+            // The last page: where its number would be, a button to close the book (for anyone who hasn't met the
+            // star menu yet). Clicking it is `close_pill`'s job in `input`.
+            let pill = Self::close_pill(r);
+            c.fill_rounded_rect(pill, pill.h * 0.5, [PAPER[0] * 0.93, PAPER[1] * 0.93, PAPER[2] * 0.93, 1.0]);
+            c.stroke_rounded_rect(pill, pill.h * 0.5, (1.2 * s).max(0.8), FOLIO_INK);
+            c.text(FontRole::Ui, "Close book", pill.center(), TEXT_SMALL * s, PAGE_INK, Align::Center);
+        } else if idx < count {
             let folio = format!("{}", idx + 1);
             c.text(FontRole::Ui, &folio, Vec2::new(r.center().x, r.bottom() - 11.0 * s), TEXT_SMALL * s, FOLIO_INK, Align::Center);
         }
@@ -581,6 +610,10 @@ impl Piece for Book {
                 if at.y < rect.y + 26.0 {
                     return Touch::CHANGED; // the title strip engages without turning
                 }
+                if self.r.flip.is_none() && self.on_close_pill(rect, fold, at) {
+                    self.act(Leaf::Close);
+                    return Touch::CHANGED;
+                }
                 // Clicking the small silk bookmark ribbon flips straight to the last-closed spread.
                 if let Some(bm_r) = self.bookmark_rect(rect, fold) {
                     if bm_r.contains(at) && self.jump_to_bookmark() {
@@ -687,6 +720,26 @@ mod tests {
     fn click(desk: &mut Desk, vp: Vec2, at: Vec2) {
         let _ = desk.frame(vp, 0.016, &[Event::PointerDown(at)]);
         let _ = desk.frame(vp, 0.016, &[Event::PointerUp(at)]);
+    }
+
+    #[test]
+    fn the_last_page_has_a_close_button_that_puts_the_book_back() {
+        let shelf = Shelf::new();
+        let mut desk = Desk::new().with_layout(crate::desk::LayoutStyle::Shelf);
+        desk.add(Book::new("Leaflet", "Just the one page.").on_shelf(&shelf));
+        desk.add(Book::new("Tome", LONG.repeat(30)).on_shelf(&shelf));
+        let vp = Vec2::new(1000.0, 420.0);
+        frames(&mut desk, vp, 60);
+        let _ = desk.frame(vp, 0.016, &[Event::PointerDown(desk.main.placements()[0].rect.center())]);
+        frames(&mut desk, vp, 60);
+        let place = desk.main.placements()[0];
+        assert!(matches!(place.fold, Fold::Open | Fold::Compact) && shelf.any_out(), "taken down");
+        // Where the button is: a book laid out the same way (the page geometry depends only on the rect).
+        let twin = Book::new("Leaflet", "Just the one page.");
+        let area = Book::page_area(place.rect);
+        let page = if place.fold == Fold::Open { twin.spread(area).1 } else { Book::single(area).1 };
+        click(&mut desk, vp, Book::close_pill(page).center());
+        assert!(!shelf.any_out(), "back on the shelf");
     }
 
     #[test]

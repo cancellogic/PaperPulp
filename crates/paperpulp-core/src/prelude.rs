@@ -17,7 +17,7 @@ pub use crate::var::{ListVar, PulseVar, TextVar, Var};
 pub use crate::widgets::{
     BarMeter, Book, Button, CabinProgress, ProgressForm, ChartVar, ColorWheel, CycleButton, Dial, DialGauge,
     DigitalReadout, DisplayStyle, GaugeState, GaugeWatch, GuardSwitch, InTray, InkLife, InputMode,
-    Keyboard, KeyboardHandle, KeyboardLayout, KeyboardMsg, Label, LedColor, LedLight, LightnessLanes, Livery, LockoutSwitch, Loupe,
+    Keyboard, KeyboardHandle, KeyboardLayout, KeyboardMsg, Stage, Prop, PropCtx, Look, Label, LedColor, LedLight, LightnessLanes, Livery, LockoutSwitch, Loupe,
     Notebook, Orientation, Oscilloscope, PlaidLoom, PlotVar, PolygonGlyph, Popup, PopupHandle,
     PrinterHandle, RockerSwitch, RotaryChart, ScopeVar, ScrubNumber, Shelf, Slider, SparkVar,
     Sparkline, TShirtPalette, Teleprinter, TextInput, ToggleSwitch, TrendPer, WaferSwitch,

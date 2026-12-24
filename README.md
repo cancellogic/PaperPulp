@@ -2,11 +2,11 @@
 
 **A pure-Rust, triangle-based GUI toolkit for device-independent interfaces—where layouts fold instead of breaking, hardware controls behave like real instruments, and the pieces can talk.**
 
-![The instrument bench mid-story: Boiler #2 latched in alarm, an urgent note from Engineering, the chronograph wondering if it's getting warm, and a lunch question still waiting](docs/images/instrument_bench.png)
+![The instrument bench mid-story: Boiler #2 latched in alarm, an urgent note from Engineering, the chronograph wondering if it's getting warm, and a lunch question still waiting](https://github.com/cancellogic/paperpulp/raw/HEAD/docs/images/instrument_bench.png)
 
 *The `instrument_bench` example, nine seconds after someone flipped Drive to HI.*
 
-![Two plaid triangles on a card, talking in comic-book bubbles](docs/images/hello_triangles.png)
+![Two plaid triangles on a card, talking in comic-book bubbles](https://github.com/cancellogic/paperpulp/raw/HEAD/docs/images/hello_triangles.png)
 
 PaperPulp renders everything—text, gauges, switches, charts, books, icons, and speech bubbles—as **vector triangles** (tessellated by [lyon](https://github.com/nical/lyon), drawn by [wgpu](https://wgpu.rs)). There is no pixel-grid layout engine, no embedded browser, and no scrollbar soup. When a window shrinks, stretches, or changes aspect ratio, every piece **folds** cleanly through defined forms (`Open → Compact → Spine → Pip`) while staying razor-sharp at any DPI.
 
@@ -31,7 +31,7 @@ That makes PaperPulp naturally suited for **device-independent displays**: write
 
 ### Where PaperPulp Shines
 - **Resolution- & shape-independent layouts:** Vector triangles plus `Open / Compact / Spine / Pip` folding handle extreme resizes, weird aspect ratios, and mixed DPIs without overlapping controls or hidden scrollbars.
-- **Short path from CLI to GUI:** With `use paperpulp_desktop::prelude::*;`, `PieceHandle<T>`, and `show("Title", desk)`, wrapping an existing Rust command-line tool in a tactile window takes ~15 lines of code.
+- **Short path from CLI to GUI:** With `use paperpulp::prelude::*;`, `PieceHandle<T>`, and `show("Title", desk)`, wrapping an existing Rust command-line tool in a tactile window takes ~15 lines of code.
 - **Event-driven & light on hardware:** A still window sleeps and draws nothing—even with an `on_frame` hook polling sensors. Ambient motion paces at 6 fps and freezes when unfocused, making it friendly to laptops, kiosks, and fanless boards.
 - **Instruments that act like real gear:** Stale-sensor `DialGauge` (blinking `OFF` flag, 10 s shrinking needle, optional operating/safety bands, 2 Hz latched alarms, ghost needles, min/max pointers), clockwise `RotaryChart` recorder, `Oscilloscope`, `XyPlotter`, horizontal/vertical `Sparkline`, reflective LCD & Amber/Green LED `DigitalReadout`, `WaferSwitch`, `GuardSwitch`, and LOTO `LockoutSwitch`.
 - **Self-explaining interfaces:** Any piece can `say`, `think`, or `ask` in comic-book bubbles (with syntax-styled code lines), tuck its last 3 messages (within 24 h) under its `★` star menu, and feed a hardcover **hand-to-ear dialogue logbook** that saves to `.txt` or exports as a `Book`.
@@ -56,7 +56,7 @@ That makes PaperPulp naturally suited for **device-independent displays**: write
 Already have a Rust CLI that processes files, talks to a device, or runs a build? Swap path flags and stdout prints for a drag-and-drop `InTray`, a `Teleprinter` (standard `writeln!`), a `CabinProgress` indicator that shrinks cleanly into a ring or bar when space is tight, and the hand-to-ear dialogue logbook:
 
 ```rust
-use paperpulp_desktop::prelude::*;
+use paperpulp::prelude::*;
 use std::fmt::Write as _;
 
 fn main() {
@@ -95,7 +95,7 @@ Instead of burying help in an external PDF, attach a `Book` right on the desk (w
 
 ---
 
-## Try the 8 Examples
+## Try the 9 Examples
 
 ```sh
 git clone https://github.com/cancellogic/paperpulp
@@ -109,7 +109,10 @@ cargo run --release --example bookshelf          # disappointing fairy tales; cl
 cargo run --release --example plant_log          # a teleprinter any thread can writeln! to
 cargo run --release --example cargo_cult         # cargo with buttons: run the other demos without typing (help book at the printer's edge)
 cargo run --release --example glyph_keys         # a wordless keyboard of glyphs over a little pumpkin patch
+cargo run --release --example vaudeville         # two paper puppets on a stage: pose them, key a dance, reopen the curtain to watch it
 ```
+
+The examples' source is in `crates/paperpulp-desktop/examples/` (they ship with the `paperpulp-desktop` crate).
 
 In `instrument_bench`, it's three minutes to noon and nothing happens until you flip the tempting **HI** switch. Messages from Engineering, Accounting, and the plant floor walk you through backing off, resetting a gauge, and acknowledging alarms. Resize the window at any point and watch the entire desk fold cleanly.
 
@@ -117,22 +120,19 @@ In `instrument_bench`, it's three minutes to noon and nothing happens until you 
 
 ## Use It in Your Program
 
-PaperPulp isn't on crates.io yet, so depend on the repository:
-
-```toml
-[dependencies]
-paperpulp-core = { git = "https://github.com/cancellogic/paperpulp" }
-paperpulp-desktop = { git = "https://github.com/cancellogic/paperpulp" }
+```sh
+cargo add paperpulp
 ```
+
+The `paperpulp` crate is the front door: the whole core plus the desktop window host, with `use paperpulp::prelude::*;` and `paperpulp::show("Title", desk)`. Embedding PaperPulp in a renderer or window of your own instead? Depend on `paperpulp-core` (and `paperpulp-wgpu`, the ready-made wgpu renderer) directly.
 
 ### Custom Triangle Pieces (`hello_triangles.rs`)
 Built-in pieces cover switches, buttons, gauges, plotters, meters, books, and logs. Writing your own vector piece takes five methods on `Piece`:
 
 ```rust
-use paperpulp_core::{
-    Answer, Canvas, Desk, Event, Fold, Piece, Plaid, Rect, Sett, Spot, Theme, Touch, Vec2, Vertex,
+use paperpulp::{
+    Answer, Canvas, Desk, DesktopApp, Event, Fold, Piece, Plaid, Rect, Sett, Spot, Theme, Touch, Vec2, Vertex,
 };
-use paperpulp_desktop::DesktopApp;
 
 const TRI: Spot = Spot::from_fractions(0.08, 0.46, 0.32, 0.46);
 const ANGLE: Spot = Spot::from_fractions(0.60, 0.46, 0.32, 0.46);
@@ -338,11 +338,12 @@ Because PaperPulp sleeps when idle and caps animations, it runs well on Vulkan-c
 
 | Crate | What it does |
 |---|---|
+| `paperpulp` | The front door: everything in `paperpulp-core` plus the desktop host, one dependency. |
 | `paperpulp-core` | Pieces, folding layout, text, bubbles, 40 stock glyphs, bookmark/save helpers, and the triangle canvas. Zero GPU/window dependencies; testable headless. |
 | `paperpulp-wgpu` | Renders a frame's triangles with `wgpu`. |
 | `paperpulp-desktop` | `winit` window host with a sleeping event loop, clipboard integration, and `prelude::*` + `show()`. |
 
-See [DESIGN.md](DESIGN.md) for the guiding design rules (fold instead of scroll; instruments behave like real gear; out-of-range readings must be impossible to miss; no assumed answers) and [HANDOFF.md](HANDOFF.md) for the development log.
+See [DESIGN.md](https://github.com/cancellogic/paperpulp/blob/HEAD/DESIGN.md) for the guiding design rules (fold instead of scroll; instruments behave like real gear; out-of-range readings must be impossible to miss; no assumed answers) and [HANDOFF.md](https://github.com/cancellogic/paperpulp/blob/HEAD/HANDOFF.md) for the development log.
 
 ### Shipping on Windows
 
@@ -363,6 +364,6 @@ To check it: Win+R, `SystemPropertiesPerformance`. (Checked on a real PC: fluid 
 
 ## License
 
-PaperPulp is released under the [MIT License](LICENSE).
+PaperPulp is released under the [MIT License](https://github.com/cancellogic/paperpulp/blob/HEAD/LICENSE).
 
-The bundled fonts, Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono, are **not** MIT—they are licensed under the SIL Open Font License 1.1; see [`crates/paperpulp-core/assets/fonts/OFL.txt`](crates/paperpulp-core/assets/fonts/OFL.txt).
+The bundled fonts, Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono, are **not** MIT—they are licensed under the SIL Open Font License 1.1; see [`crates/paperpulp-core/assets/fonts/OFL.txt`](https://github.com/cancellogic/paperpulp/blob/HEAD/crates/paperpulp-core/assets/fonts/OFL.txt).

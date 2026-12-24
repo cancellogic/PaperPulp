@@ -1,0 +1,97 @@
+The Stagehand's Book
+
+Welcome to the Paper Palace. Two paper puppets, a dancer and a princess, wait on stage with a chair.
+
+You pose them, key a little dance along the gold line in the curtain, then close and open the curtain to watch it.
+
+Turn the page for how.
+---
+Picking things up
+
+Click a puppet or the chair to pick it up: it glows. Tab steps from one to the next. Escape puts the stage down.
+
+Drag a puppet by its body, or drag the chair, to move it across the stage. Drag up to send it further back and down to bring it forward.
+
+The arrow keys nudge whatever is picked up.
+---
+Near and far
+
+The stage has five depths, from the footlights to the backdrop.
+
+Q sends the picked-up thing back one depth, E brings it forward one. The scroll wheel moves it smoothly in between.
+
+Further back, things look smaller and stand higher on the floor, and pass behind what's in front.
+---
+Posing a puppet
+
+Drag a hand or a foot: the elbow or knee bends to follow, the way a person's does.
+
+Drag the head to tilt it.
+
+A picked-up puppet shows a small gold ring: where it is looking. Drag the ring and its eyes follow. Put the ring on its face and it looks out at you.
+---
+Faces
+
+Click a puppet's head and seven numbers appear above it.
+
+1 normal
+2 happy
+3 surprised
+4 scared
+5 mad
+6 suave
+7 eyes closed (or open again)
+
+Click a number, or press its key. B also opens and closes the eyes.
+
+A picked-up puppet or chair also wears a small star at its top corner. Its menu holds everything above and more: sending it back or forward, faces, looking out, standing up straight, keying its whole pose, clearing keys.
+---
+The gold line
+
+The gold line in the curtain is time: twenty seconds of it. The bead is now.
+
+Drag the bead to move through time. X steps forward, Z steps back.
+
+A makes each step smaller, S larger. A step starts at a quarter of a second (15 frames); the time and step show at the line's right end.
+---
+Keying a dance
+
+Whatever you change, at the bead's moment, is remembered there: a key. Only what you changed is keyed, and the moments before keep what they had.
+
+Small gold marks above the line show the picked-up thing's keys.
+
+So: pose, step on, pose again. Between keys, the puppets ease from one pose to the next.
+
+Delete removes the picked-up thing's keys at the bead.
+---
+Curtain up
+
+C, or a click on the curtain, closes it or opens it.
+
+Close the curtain, then open it again: the dance plays from the very beginning, at its real speed.
+
+The first click, tap or key stops the show where it is. Left alone, it plays to the end.
+---
+Made of triangles
+
+Everything you see is triangles, drawn by PaperPulp: the curtain, the plaid, the faces, the gold line, even these letters.
+
+That is what makes picking things up so easy. PaperPulp keeps the triangles of every puppet and prop, so a click lands on the shape itself, not on a box around it. Click in the gap between an arm and a body and you have clicked the stage.
+
+The same triangles, laid down again in gold, make the glow around whatever you pick up.
+---
+Controls where the action is
+
+A stage isn't a form full of buttons, and this one doesn't pretend to be. Its controls sit on the things they change: the numbers above a puppet's head, the ring for where it looks, the bead in the curtain, the curtain itself.
+
+Pick something up and what you can do to it is right there. That is what makes directing easy.
+
+PaperPulp is built for interfaces like this: unusual when the work calls for it, plain when it doesn't, and able to say what's on screen aloud either way.
+---
+Behind the scenes
+
+The puppets are paper parts pinned at the joints, and the brass pins show it. Their faces are a handful of numbers that blend from one expression to the next.
+
+The time line counts in whole frames, sixty to the second, so every step lands exactly.
+
+Coming soon: swing and momentum between keys, and saving a dance.

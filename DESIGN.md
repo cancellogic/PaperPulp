@@ -44,8 +44,8 @@ paperpulp/
 │   ├── paperpulp-core/      # Headless core: geom, motion, oklch, canvas, text, desk, pieces, seeds, testkit
 │   ├── paperpulp-wgpu/      # Thin 1-pipeline wgpu renderer + scissor batches (OverlayHost for existing apps)
 │   └── paperpulp-desktop/   # Batteries-included winit + wgpu DesktopHost + foreign-window escape hatch
-└── examples/
-    └── scrunch_bench.rs     # Interactive demo: Desk + Accordion + Pocket + Dial + OKLCH Wheel + Popup
+│       └── examples/        # The demos, shipped with the crate (instrument_bench, cargo_cult, glyph_keys, …)
+└── docs/images/             # README pictures
 ```
 
 ---
@@ -68,7 +68,7 @@ paperpulp/
 
 - **Milestone 1 (Core Foundation)**: `paperpulp-core` workspace, `geom`, `motion` (`Spring`/`Detent`/`Impulse`), `oklch`, `canvas` (`lyon` Fill + Stroke + rounded rects + scissor clip batches), `text` (`ttf-parser` -> `lyon` glyph cache with Atkinson Hyperlegible Next & Mono + custom `.ttf` loader), `testkit` CPU rasterizer.
 - **Milestone 2 (Paper Layout & Analogue Pieces)**: `Piece` trait + `Fold`, `Desk`, `Accordion`, `Pocket`, `Popup`, and first core instruments (`Dial`, `Slider`, `ColorWheel`, `Button`, `Label`), verified by headless `scrunch_fuzz` across extreme window geometries.
-- **Milestone 3 (Live GPU & Desktop Hosts)**: `paperpulp-wgpu` (`OverlayHost`, `desired_maximum_frame_latency = 1`, MSAA, scissor batching), `paperpulp-desktop` (`DesktopHost` on `winit`), and interactive `examples/scrunch_bench.rs`.
+- **Milestone 3 (Live GPU & Desktop Hosts)**: `paperpulp-wgpu` (`OverlayHost`, `desired_maximum_frame_latency = 1`, MSAA, scissor batching), `paperpulp-desktop` (`DesktopHost` on `winit`), and interactive `scrunch_bench` example.
 - **Milestone 4 (Full Tinsel Parity & Extraction)**: `KeyDeck`, `Loupe`, `Lanes`, `DragDrop<T>`, generic `seeds` persistence, and optional `tinsel` integration proof.
 
 ---
@@ -358,6 +358,55 @@ Proposal, from the user's sketch:
 - **The LED family.** The rocker's green bar now sits under the slide toggle's slot (and its small inline form) and
   as a pilot light under the lockout's lever well, following each one's spring. Not on the guard switch: its "on" is
   *armed*, a danger state, and a green go-light would say the opposite.
+
+## 19. The stage (29)
+
+- **`Stage`**, a piece of props in depth with a curtain: the first step toward the vaudeville (puppet, timeline and
+  physics come after). A prop is a name, a drawing (`Fn(&mut dyn Canvas, &PropCtx)`, any glyph, animated with
+  `.live()`), a place across (−1..1), a smooth depth (0 front .. 1 back) and a size (fractions of the opening's
+  height). Building one: `Stage::new`, then `.prop(name, draw).at(across, depth).size(w, h)` per prop.
+- **Depth** sets scale (1 → 0.55) and where the feet meet a raked floor; props sort back to front every frame.
+  Q / E snap through `DEPTH_STOPS` (five), the wheel moves 0.04 a notch, a drag moves across and in depth together.
+- **Shapes, not boxes:** each prop is captured (`canvas::capture`) every frame and replayed through its pose. The
+  same triangles answer clicks (front-most prop whose triangles hold the point) and make the selection halo (the
+  silhouette in accent colour, nudged to eight compass points, under the prop). Swelling the silhouette about its
+  middle was tried first and pushed the glow off the far ends.
+- **Bumps, fudged:** props within 0.08 depth whose boxes first overlap both get kicked (a loose spring each for a
+  turn about the upright axis, drawn as cos-squash plus a slight skew, and a rock about the feet), opposite ways.
+- **Curtain:** two drapes on a spring plus a scalloped pelmet carrying the title; C or a click on cloth toggles it;
+  a closed curtain takes clicks for itself.
+- **Canvas:** `fill_polygon(pts, colour)`, a provided method, so props draw paper shapes without lyon paths.
+- **`Look` (29b):** what a prop is. A plain drawing fn is one (blanket impl); a type implements it for handles:
+  `press(at, size) -> bool` (true: the look takes the drag, false: the stage moves the prop), `drag`, `release`,
+  `key(ch)` (after the stage's own keys, for the selected prop), `step`, `moving`, `words` (joins `describe`).
+  Positions arrive in the box's own pixels via `Pose::unmap` (inverse of depth, rock and twist). Hit pre-checks
+  use the drawn extent, so a raised arm above its box still answers.
+- **The puppets (vaudeville example, 29b):** rig space in units of height, feet at the origin; rigid paper parts
+  pinned at joints (brass pins drawn); forward kinematics from the hips; two-bone reach (law of cosines, pick the
+  solution whose middle joint bends inward within range; out of reach, aim at the nearest reachable point on the
+  way). Handles: hands, feet, head (tilt ±0.6), gaze ring. Face: big low-set eyes, pupils toward the gaze point,
+  brows (raise, tilt, cock), lids (and a lid line when heavy), lips as two curves; six expressions as numbers
+  blended over ~0.2 s, eyes closed as its own channel. Costumes: dancer (Royal plaid shirt), princess (Candy
+  dress, rigid skirt pinned at hips, long hair and crown on the head).
+- **Timeline (29c), `widgets/timeline.rs`:** time in whole frames at 60 fps (`FPS`, `SEQUENCE` = 1200), the step
+  ladder (`STEP_LADDER`, default 15 f), and `Track` (sorted keys, one per frame; `Blend::Smooth` = smoothstep
+  between keys, `Blend::Hold` for stepped channels; ends hold; no keys = the channel is free). A prop's channels
+  are across, depth, then `Look::pose()` (with `set_pose`, `stepped`). Auto-keying: every edit (drag on release,
+  keys, wheel, a look's key or chip) compares channels before and after and keys the changed ones at the bead; a
+  first key after frame 0 also keeps the old value at 0. Delete removes the selected prop's keys at the bead.
+- **Bead line:** in the pelmet under the title (29d), glowing (wide faint gold strokes under a bright core; a
+  haloed bead with a red centre) so it reads as a control: second ticks (taller every 5 s), key ticks (selected
+  prop bright, others faint), the bead (ringed while playing), "1.70 s · step 15 f · 0.25 s". Dragging it scrubs.
+  Z / X step by the step; A / S move along the ladder.
+- **Playback:** opening the curtain (after it was closed) plays from the top at normal speed; the first click,
+  touch, scroll or key stops it and does nothing else; left alone it stops at 20 s.
+- **Prop star menus (29g):** the selected prop wears the books' star at its drawn shape's top corner (inside the
+  opening, curtain up). Petals: Send back, Bring forward, Key the pose here (every channel at the bead), Clear keys
+  (a branch, Here / All, so a stray tap can't wipe a dance), then `Look::menu()` (ids prefixed `look.` by the
+  stage, unprefixed for `Look::menu_pick`). Picks run inside `edit`, so they're keyed like any other edit.
+- **Puppet channels:** 10 joint angles, gaze x/y, expression index and eyes (the last two stepped). The number row
+  (7 chips: six expressions, then eyes) shows above a puppet whose head was the last thing picked; chips are
+  buttons and keys 1–7 do the same.
 
 ## 17. The effort meter (27b)
 

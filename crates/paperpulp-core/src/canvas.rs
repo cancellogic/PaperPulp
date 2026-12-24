@@ -103,6 +103,13 @@ pub trait Canvas {
         }
     }
     fn fill_path(&mut self, path: &Path, rule: FillRule, color: [f32; 4]);
+
+    /// Fill the polygon through `pts` (closed for you; any winding). The short way to draw a paper shape.
+    fn fill_polygon(&mut self, pts: &[Vec2], color: [f32; 4]) {
+        if pts.len() >= 3 {
+            self.fill_path(&crate::glyph::poly_path(pts, true), FillRule::NonZero, color);
+        }
+    }
     fn stroke_path(&mut self, path: &Path, width: f32, color: [f32; 4]);
     fn push_raw_triangles(&mut self, verts: &[Vertex], indices: &[u32]);
     fn push_clip(&mut self, rect: Rect);

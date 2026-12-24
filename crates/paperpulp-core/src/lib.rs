@@ -51,7 +51,7 @@ pub use widgets::{
     tether, Book, Shelf, Button, ChartVar, InTray, ColorWheel, CycleButton, Dial, DialGauge, GaugeState, GaugeWatch, Livery, TrendPer, InputMode,
     InkLife, Keyboard, KeyboardHandle, KeyboardLayout, KeyboardMsg, Label, LedColor, LedLight, LightnessLanes, Loupe, Orientation, Oscilloscope,
     Notebook, PlaidLoom, PrinterHandle, Teleprinter, PlotVar, PolygonGlyph, Popup, PopupHandle, RockerSwitch, RotaryChart, ScopeVar, ScrubNumber,
-    BarMeter, CabinProgress, DigitalReadout, DisplayStyle, ProgressForm, GuardSwitch, LockoutSwitch, Slider, SparkVar, Sparkline, WaferSwitch, TShirtPalette, TextInput, ToggleSwitch, WatchFace, WhatButton, XyPlotter,
+    BarMeter, CabinProgress, DigitalReadout, DisplayStyle, ProgressForm, GuardSwitch, LockoutSwitch, Slider, SparkVar, Sparkline, Stage, Prop, PropCtx, Look, WaferSwitch, TShirtPalette, TextInput, ToggleSwitch, WatchFace, WhatButton, XyPlotter,
 };
 
 #[cfg(test)]

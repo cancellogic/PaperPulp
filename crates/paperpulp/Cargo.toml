@@ -1,0 +1,22 @@
+[package]
+name = "paperpulp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "A GUI of paper and triangles: folding layouts, faithful instruments, books, bubbles and stages (core + desktop host in one)"
+
+[features]
+default = ["clipboard", "accessibility"]
+# The system clipboard (without it, copies go to temp files).
+clipboard = ["paperpulp-desktop/clipboard"]
+# Screen readers (AccessKit); without it, Read aloud and the keyboard still work.
+accessibility = ["paperpulp-desktop/accessibility"]
+
+[dependencies]
+paperpulp-core.workspace = true
+# Features chosen below (the workspace declares it without defaults).
+paperpulp-desktop.workspace = true
